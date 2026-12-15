@@ -1,0 +1,137 @@
+"""Penalty/suspension data operations for BandyTools.
+
+This module has no NiceGUI or SPX dependency. The application owns the shared
+in-memory list and calls its SPX/UI adapters after data changes.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import re
+import time
+from pathlib import Path
+from typing import Callable
+
+RED_CARD_MINUTES = 10
+COUNTED_CARDS_FILE = 'utvisninger_scoreboard.json'
+SUSP_TYPES = {
+    '5': ('5 min', 5, 'white'),
+    '10': ('10 min', 10, 'blue'),
+    'red-mild': ('Rød-mild', 10, 'red'),
+    'red-grov': ('Rød-grov', None, 'red'),
+}
+CARD_COUNTER_KINDS = {'white': 'white', 'blue': 'blue', 'red': 'red'}
+SB_SUSPENSIONS: list[dict] = []
+_susp_ids = itertools.count(1)
+
+
+def next_suspension_id() -> str:
+    return str(next(_susp_ids))
+
+
+def penalty_minutes(item: dict, card_for: Callable[[dict], str], card_red: str) -> int | None:
+    """Read a duration from incident subtype text; untimed red cards default to 10 min."""
+    text = ' '.join(str(item.get(k) or '') for k in ('incidentSubType2', 'incidentSubType1')).lower()
+    match = re.search(r'(\d+)\s*min', text)
+    if match and int(match.group(1)) > 0:
+        return int(match.group(1))
+    return RED_CARD_MINUTES if card_for(item) == card_red else None
+
+
+def active_suspensions(suspensions: list[dict], side: str | None = None,
+                       now: float | None = None) -> list[dict]:
+    """Drop expired timed penalties in place and return active penalties, oldest first."""
+    now = time.time() if now is None else now
+    suspensions[:] = [s for s in suspensions if s['ends'] is None or s['ends'] > now]
+    return [s for s in suspensions if side is None or s['side'] == side]
+
+
+def seconds_left(suspension: dict, now: float | None = None) -> int | None:
+    """Whole seconds remaining, rounded up; None represents a match penalty."""
+    if suspension['ends'] is None:
+        return None
+    now = time.time() if now is None else now
+    return max(0, int(-(-(suspension['ends'] - now) // 1)))
+
+
+def suspension_text(suspension: dict, now: float | None = None) -> str:
+    left = seconds_left(suspension, now)
+    return f"{suspension['label']}: " + ('Match' if left is None else f'{left // 60:02d}:{left % 60:02d}')
+
+
+def suspension_fields(suspensions: list[dict], teams: dict,
+                      now: float | None = None) -> dict[str, str]:
+    fields = {}
+    for side, team in teams.items():
+        active = active_suspensions(suspensions, side, now)
+        fields[team['susp']] = ';'.join(
+            f"{s['id']}|{s['label']}|{s['kind']}|{'match' if s['ends'] is None else seconds_left(s, now)}|{s.get('rev', 0)}"
+            for s in active)
+    return fields
+
+
+def parse_suspension_time(value) -> int:
+    """Parse MM:SS or a number of minutes (comma decimal accepted)."""
+    value = str(value or '').strip()
+    match = re.fullmatch(r'(\d{1,3}):([0-5]\d)', value)
+    if match:
+        return int(match.group(1)) * 60 + int(match.group(2))
+    try:
+        minutes = float(value.replace(',', '.'))
+    except ValueError:
+        raise ValueError('Tiden må skrives som MM:SS (f.eks. 03:30) eller minutter (f.eks. 2,5).')
+    if minutes < 0:
+        raise ValueError('Tiden kan ikke være negativ.')
+    return round(minutes * 60)
+
+
+def add_suspension(suspensions: list[dict], side: str, number, minutes: int | None,
+                   kind: str = '', now: float | None = None) -> str:
+    """Append a penalty and return its id. The caller is responsible for SPX/UI updates."""
+    now = time.time() if now is None else now
+    number = str(number or '').strip().lstrip('#')
+    label = f'#{number}' if number.isdigit() else (number or '?')
+    susp_id = next_suspension_id()
+    suspensions.append({'id': susp_id, 'side': side, 'label': label, 'kind': kind,
+                        'ends': None if minutes is None else now + int(minutes) * 60})
+    return susp_id
+
+
+def set_suspension_seconds(suspensions: list[dict], susp_id: str, seconds: int,
+                           now: float | None = None) -> bool:
+    """Set remaining time and bump revision; returns False if the penalty is inactive."""
+    now = time.time() if now is None else now
+    suspension = next((s for s in active_suspensions(suspensions, now=now) if s['id'] == susp_id), None)
+    if suspension is None:
+        return False
+    if seconds <= 0:
+        remove_suspension(suspensions, susp_id=susp_id)
+        return True
+    suspension['ends'] = now + seconds
+    suspension['rev'] = suspension.get('rev', 0) + 1
+    return True
+
+
+def remove_suspension(suspensions: list[dict], susp_id: str | None = None,
+                      side: str | None = None) -> None:
+    suspensions[:] = [s for s in suspensions
+                      if not (s['id'] == susp_id if susp_id else (side is None or s['side'] == side))]
+
+
+def penalty_key(item: dict, home_name: str | None, away_name: str | None,
+                card_for: Callable[[dict], str]) -> str:
+    """Stable identity for a match incident across refreshed event lists."""
+    if item.get('matchIncidentId') is not None:
+        return f"id:{item['matchIncidentId']}"
+    parts = [home_name, away_name, item.get('time'), item.get('team'),
+             item.get('number') or item.get('fullName'), card_for(item)]
+    return json.dumps([str(part or '').strip().lower() for part in parts], ensure_ascii=False)
+
+
+def load_counted_cards(path: Path) -> set[str]:
+    try:
+        with open(path, 'r', encoding='utf-8') as file:
+            data = json.load(file)
+    except (OSError, ValueError):
+        return set()
+    return {str(key) for key in data} if isinstance(data, list) else set()

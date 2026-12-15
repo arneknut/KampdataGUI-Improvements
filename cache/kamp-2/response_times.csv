@@ -1,0 +1,257 @@
+timestamp_utc,status,response_time_s,bytes,changed,error
+2026-11-29T20:43:35+00:00,200,2.305,128041,True,
+2026-11-29T20:43:45+00:00,200,2.288,128041,False,
+2026-11-29T20:43:54+00:00,200,1.779,128041,False,
+2026-11-29T20:44:05+00:00,200,2.159,128035,True,
+2026-11-29T20:44:16+00:00,200,3.194,128035,False,
+2026-11-29T20:44:25+00:00,200,2.148,128035,True,
+2026-11-29T20:44:35+00:00,200,2.161,128035,True,
+2026-11-29T20:44:45+00:00,200,2.167,128035,False,
+2026-11-29T20:44:55+00:00,200,2.288,128035,False,
+2026-11-29T20:45:05+00:00,200,2.231,128035,False,
+2026-11-29T20:45:15+00:00,200,1.964,128035,False,
+2026-11-29T20:45:24+00:00,200,1.736,128035,False,
+2026-11-29T20:45:35+00:00,200,2.196,128035,False,
+2026-11-29T20:45:44+00:00,200,1.825,128041,True,
+2026-11-29T20:45:55+00:00,200,2.790,128035,True,
+2026-11-29T20:46:24+00:00,error,21.838,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:46:34+00:00,200,1.806,128035,False,
+2026-11-29T20:47:04+00:00,error,20.888,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:47:15+00:00,200,2.286,128035,False,
+2026-11-29T20:47:25+00:00,200,2.255,128041,True,
+2026-11-29T20:47:35+00:00,200,2.159,128041,False,
+2026-11-29T20:47:45+00:00,200,2.129,128035,True,
+2026-11-29T20:47:55+00:00,200,2.128,128035,False,
+2026-11-29T20:48:23+00:00,error,20.828,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:48:34+00:00,200,1.773,128041,True,
+2026-11-29T20:48:45+00:00,200,2.200,128041,False,
+2026-11-29T20:48:55+00:00,200,1.840,128041,False,
+2026-11-29T20:49:05+00:00,200,2.198,128035,True,
+2026-11-29T20:49:34+00:00,error,21.825,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:49:45+00:00,200,2.358,128035,False,
+2026-11-29T20:49:55+00:00,200,2.259,128041,True,
+2026-11-29T20:50:05+00:00,200,2.232,128035,True,
+2026-11-29T20:50:17+00:00,200,4.467,128041,True,
+2026-11-29T20:50:44+00:00,error,20.876,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:50:55+00:00,200,2.202,128041,False,
+2026-11-29T20:51:05+00:00,200,2.207,128035,True,
+2026-11-29T20:51:15+00:00,200,1.963,128041,True,
+2026-11-29T20:51:25+00:00,200,2.211,128035,True,
+2026-11-29T20:51:35+00:00,200,2.496,128041,True,
+2026-11-29T20:52:04+00:00,error,20.908,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:52:15+00:00,200,2.240,128035,True,
+2026-11-29T20:52:26+00:00,200,3.198,128035,False,
+2026-11-29T20:52:35+00:00,200,2.243,128035,True,
+2026-11-29T20:52:45+00:00,200,2.679,128041,True,
+2026-11-29T20:52:55+00:00,200,2.218,128041,False,
+2026-11-29T20:53:05+00:00,200,2.188,128035,True,
+2026-11-29T20:53:16+00:00,200,3.329,128041,True,
+2026-11-29T20:53:25+00:00,200,2.471,128035,True,
+2026-11-29T20:53:54+00:00,error,20.877,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:54:05+00:00,200,2.143,109857,True,
+2026-11-29T20:54:14+00:00,200,1.807,128041,True,
+2026-11-29T20:54:24+00:00,200,1.814,128041,False,
+2026-11-29T20:54:53+00:00,error,20.788,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:55:05+00:00,200,2.240,128035,True,
+2026-11-29T20:55:15+00:00,200,1.875,128035,False,
+2026-11-29T20:55:25+00:00,200,2.210,128041,True,
+2026-11-29T20:55:54+00:00,error,20.846,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:56:05+00:00,200,2.168,109857,True,
+2026-11-29T20:56:15+00:00,200,2.262,128041,True,
+2026-11-29T20:56:25+00:00,200,2.411,128041,False,
+2026-11-29T20:56:54+00:00,error,20.923,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:57:05+00:00,200,2.253,128035,True,
+2026-11-29T20:57:17+00:00,200,4.375,128035,False,
+2026-11-29T20:57:25+00:00,200,1.951,128041,True,
+2026-11-29T20:57:35+00:00,200,2.709,128035,True,
+2026-11-29T20:57:45+00:00,200,2.629,128035,False,
+2026-11-29T20:57:55+00:00,200,2.190,128035,False,
+2026-11-29T20:58:05+00:00,200,1.858,128041,True,
+2026-11-29T20:58:15+00:00,200,1.959,128041,False,
+2026-11-29T20:58:25+00:00,200,2.236,128035,True,
+2026-11-29T20:58:54+00:00,error,20.903,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T20:59:05+00:00,200,2.241,128035,False,
+2026-11-29T20:59:16+00:00,200,2.993,128041,True,
+2026-11-29T20:59:25+00:00,200,2.761,128041,False,
+2026-11-29T20:59:35+00:00,200,2.469,128041,False,
+2026-11-29T21:00:24+00:00,200,1.925,128041,False,
+2026-11-29T21:00:34+00:00,200,1.697,128035,True,
+2026-11-29T21:00:44+00:00,200,2.264,128035,False,
+2026-11-29T21:00:54+00:00,200,2.127,128035,False,
+2026-11-29T21:01:04+00:00,200,2.126,128041,True,
+2026-11-29T21:01:14+00:00,200,1.716,128041,False,
+2026-11-29T21:01:24+00:00,200,1.723,128035,True,
+2026-11-29T21:01:34+00:00,200,1.949,128041,True,
+2026-11-29T21:01:44+00:00,200,1.676,128041,False,
+2026-11-29T21:02:13+00:00,error,20.813,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T21:02:24+00:00,200,2.174,128035,True,
+2026-11-29T21:02:34+00:00,200,2.166,109857,True,
+2026-11-29T21:02:44+00:00,200,2.173,128035,True,
+2026-11-29T21:02:54+00:00,200,2.158,128035,False,
+2026-11-29T21:03:04+00:00,200,2.161,128035,False,
+2026-11-29T21:03:33+00:00,error,20.816,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T21:03:44+00:00,200,2.175,128035,False,
+2026-11-29T21:03:54+00:00,200,1.774,128035,False,
+2026-11-29T21:04:23+00:00,error,20.836,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T21:04:34+00:00,200,2.241,109857,True,
+2026-11-29T21:05:03+00:00,error,20.810,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T21:05:14+00:00,200,1.817,128041,True,
+2026-11-29T21:05:24+00:00,200,1.755,128041,False,
+2026-11-29T21:05:34+00:00,200,1.734,128035,True,
+2026-11-29T21:06:03+00:00,error,20.814,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T21:06:14+00:00,200,2.135,128035,False,
+2026-11-29T21:06:24+00:00,200,1.741,128041,True,
+2026-11-29T21:06:34+00:00,200,2.119,128035,True,
+2026-11-29T21:06:44+00:00,200,1.691,128035,False,
+2026-11-29T21:06:54+00:00,200,2.164,128041,True,
+2026-11-29T21:07:04+00:00,200,1.649,128035,True,
+2026-11-29T21:07:33+00:00,error,20.872,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-29T21:07:44+00:00,200,2.146,128035,False,
+2026-11-30T22:08:37+00:00,error,20.991,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-30T22:09:07+00:00,error,20.803,0,,selector '.match-incidents .step' did not appear within 20s; page not saved (previous copy kept)
+2026-11-30T22:09:15+00:00,error,6.054,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:09:25+00:00,error,5.809,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:09:35+00:00,error,5.877,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:09:45+00:00,error,5.843,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:09:55+00:00,error,5.862,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:10:06+00:00,error,6.391,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:10:15+00:00,error,5.805,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:10:25+00:00,error,5.834,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:10:35+00:00,error,5.867,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:10:45+00:00,error,5.851,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:10:55+00:00,error,5.848,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:11:05+00:00,error,5.839,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:11:15+00:00,error,5.847,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:11:25+00:00,error,5.855,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:11:35+00:00,error,5.867,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:11:45+00:00,error,5.877,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:11:55+00:00,error,5.867,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:12:05+00:00,error,5.921,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:12:15+00:00,error,5.815,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:12:25+00:00,error,5.828,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:12:35+00:00,error,5.837,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:12:45+00:00,error,5.821,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:12:55+00:00,error,5.867,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:13:05+00:00,error,5.878,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:13:15+00:00,error,5.828,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:13:25+00:00,error,5.890,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:13:35+00:00,error,5.888,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:13:45+00:00,error,5.836,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:13:55+00:00,error,5.863,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:14:05+00:00,error,5.974,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:14:15+00:00,error,5.934,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:14:25+00:00,error,5.970,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:14:35+00:00,error,5.921,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:14:45+00:00,error,5.950,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:14:55+00:00,error,5.904,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:15:05+00:00,error,5.924,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:15:15+00:00,error,5.993,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:15:25+00:00,error,6.011,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:15:35+00:00,error,6.157,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:15:45+00:00,error,5.960,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:15:55+00:00,error,5.946,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:16:05+00:00,error,5.908,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:16:15+00:00,error,5.941,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:16:25+00:00,error,5.976,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:16:34+00:00,error,6.102,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:16:44+00:00,error,5.916,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:16:54+00:00,error,6.045,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:17:04+00:00,error,5.999,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:17:14+00:00,error,5.969,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:17:24+00:00,error,6.001,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:17:34+00:00,error,5.950,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:17:44+00:00,error,6.039,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:17:54+00:00,error,6.030,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:18:04+00:00,error,5.960,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:18:14+00:00,error,6.000,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:18:24+00:00,error,6.078,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:18:34+00:00,error,5.948,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:18:44+00:00,error,5.981,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:18:54+00:00,error,5.989,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:19:04+00:00,error,6.141,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:19:14+00:00,error,6.028,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:19:24+00:00,error,6.000,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:19:34+00:00,error,6.016,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:19:44+00:00,error,6.015,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:19:54+00:00,error,5.880,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:20:04+00:00,error,6.000,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:20:14+00:00,error,6.005,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:20:24+00:00,error,5.947,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:20:34+00:00,error,5.933,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:20:44+00:00,error,5.949,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:20:54+00:00,error,5.963,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:21:04+00:00,error,5.980,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:21:14+00:00,error,6.199,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:21:24+00:00,error,5.986,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:21:34+00:00,error,6.165,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:21:44+00:00,error,6.152,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:21:54+00:00,error,6.017,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:22:04+00:00,error,5.960,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:22:14+00:00,error,5.958,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:22:24+00:00,error,5.965,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:22:34+00:00,error,5.982,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:22:44+00:00,error,5.921,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:22:54+00:00,error,5.885,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:23:04+00:00,error,5.873,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:23:14+00:00,error,6.161,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:23:24+00:00,error,5.909,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:23:34+00:00,error,6.013,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:23:44+00:00,error,6.480,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:23:54+00:00,error,5.966,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:24:04+00:00,error,6.019,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:24:14+00:00,error,6.010,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:24:24+00:00,error,5.960,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:24:34+00:00,error,6.007,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:24:44+00:00,error,6.011,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:24:54+00:00,error,5.882,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:25:04+00:00,error,5.992,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:25:14+00:00,error,5.991,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:25:24+00:00,error,6.036,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:25:34+00:00,error,5.948,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:25:44+00:00,error,6.004,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:25:54+00:00,error,5.933,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:26:04+00:00,error,6.020,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:26:14+00:00,error,5.940,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:26:24+00:00,error,5.962,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:26:34+00:00,error,5.950,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:26:44+00:00,error,5.926,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:26:54+00:00,error,5.944,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:27:04+00:00,error,5.948,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:27:14+00:00,error,6.004,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:27:24+00:00,error,5.962,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:27:34+00:00,error,6.206,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:27:44+00:00,error,5.984,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:27:54+00:00,error,5.907,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:28:04+00:00,error,5.960,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:28:14+00:00,error,5.954,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:28:24+00:00,error,5.927,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:28:34+00:00,error,5.910,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:28:44+00:00,error,6.012,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:28:54+00:00,error,5.954,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:29:04+00:00,error,5.961,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:29:14+00:00,error,5.959,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:29:24+00:00,error,5.957,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:29:34+00:00,error,5.900,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:29:44+00:00,error,5.959,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:29:54+00:00,error,5.913,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:30:04+00:00,error,5.967,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:30:14+00:00,error,5.983,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:30:24+00:00,error,6.002,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:30:34+00:00,error,5.956,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:30:44+00:00,error,6.000,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:30:54+00:00,error,5.923,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:31:04+00:00,error,5.907,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:31:14+00:00,error,5.936,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:31:24+00:00,error,5.992,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:31:34+00:00,error,5.962,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:31:44+00:00,error,5.999,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:31:54+00:00,error,5.971,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:32:04+00:00,error,5.878,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:32:14+00:00,error,5.925,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:32:24+00:00,error,5.990,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:32:34+00:00,error,5.928,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:32:44+00:00,error,5.916,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:32:54+00:00,error,5.916,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:33:04+00:00,error,6.019,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:33:14+00:00,error,5.974,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
+2026-11-30T22:33:24+00:00,error,5.927,0,,selector '.match-incidents .step' did not appear within 5s; page not saved (previous copy kept)
