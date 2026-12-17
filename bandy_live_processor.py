@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import deepcopy
+from math import isfinite
 from typing import Any
 from live_players_service import LiveRoster, ROSTER_EVENT_TYPES
 
@@ -35,6 +36,12 @@ class MatchProcessor:
             "added_time": 0,
         }
         self.last_message_type: str | None = None
+        # A separate ledger tracks raw seconds, not rounded scoreboard minutes.
+        # Corrections reuse the same event ID; previous periods stay isolated.
+        self._added_time_period: str | None = None
+        self._added_time_periods: set[str] = set()
+        self._added_time_events: dict[Any, tuple[str | None, float]] = {}
+        self.added_time_updated = False
 
     @staticmethod
     def _key(value: Any) -> str | None:
@@ -129,6 +136,68 @@ class MatchProcessor:
             except ValueError:
                 pass
 
+    def _update_added_time(self, message: dict[str, Any]) -> None:
+        """Maintain the total for the current period from history and live events."""
+        event_type = message.get("MatchEventType")
+        if event_type == "MatchData" and message.get("ClearHistory"):
+            self._added_time_events.clear()
+            self._added_time_periods.clear()
+            self._added_time_period = None
+            self.added_time_updated = True
+        elif event_type == "Delete":
+            previous = self._added_time_events.pop(
+                self._key(message.get("DeletedEventClientId")), None)
+            self.added_time_updated = (
+                previous is not None and previous[0] == self._added_time_period)
+        elif event_type in ("Timer", "AddedTime"):
+            event_id = self._key(message.get("ClientId")) or self._key(message.get("Id"))
+            if event_id is not None and event_id in self.deleted_events:
+                return
+            previous = self._added_time_events.get(event_id)
+            if event_type == "AddedTime":
+                raw = message.get("AddedTime")
+                if isinstance(raw, bool):
+                    return
+                try:
+                    seconds = float(raw)
+                except (TypeError, ValueError, OverflowError):
+                    return
+                if not isfinite(seconds) or seconds < 0:
+                    return
+
+            period = self._key(message.get("Period"))
+            if period is None:
+                # A correction lacking period metadata belongs to its original period.
+                period = previous[0] if previous is not None else self._added_time_period
+            if period is not None and period not in self._added_time_periods:
+                # A newly observed period starts its own total. Updates to an
+                # already known older period must not switch the scoreboard back.
+                if self._added_time_period is None and message.get("TypeName") not in (
+                        "Match start", "Period start"):
+                    # Earlier messages without a period belong to the first
+                    # identified period, unless an explicit period start arrived.
+                    self._added_time_events = {
+                        key: (period if old_period is None else old_period, value)
+                        for key, (old_period, value) in self._added_time_events.items()
+                    }
+                self._added_time_periods.add(period)
+                self._added_time_period = period
+                self.added_time_updated = True
+
+            if event_type == "AddedTime":
+                entry = (period, seconds)
+                if previous != entry:
+                    # Unidentified events cannot be deduplicated, but still count.
+                    self._added_time_events[event_id if event_id is not None else object()] = entry
+                    if period == self._added_time_period or (
+                            previous is not None and previous[0] == self._added_time_period):
+                        self.added_time_updated = True
+
+        if self.added_time_updated:
+            self.clock["added_time"] = sum(
+                seconds for period, seconds in self._added_time_events.values()
+                if period == self._added_time_period)
+
     def process_message(self, message: dict[str, Any]) -> dict[str, Any]:
         """Apply one decoded PubNub message and return the current snapshot."""
         if not isinstance(message, dict):
@@ -136,6 +205,8 @@ class MatchProcessor:
 
         event_type = message.get("MatchEventType")
         self.last_message_type = event_type
+        self.added_time_updated = False
+        self._update_added_time(message)
         if event_type in ROSTER_EVENT_TYPES:
             self.roster.apply(message)
 
@@ -147,7 +218,6 @@ class MatchProcessor:
             self._handle_timer(message)
             self._store_event(message)
         elif event_type == "AddedTime":
-            self.clock["added_time"] = message.get("AddedTime", 0)
             self._store_event(message)
         elif event_type == "Delete":
             self._delete_event(message)

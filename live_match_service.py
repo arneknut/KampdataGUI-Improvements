@@ -211,6 +211,7 @@ class LiveMatchSession:
         self.last_token = 0
         self.ready = False
         self.baseline_snapshot = None
+        self.added_time_updated = False
         self.status = "Kobler til PubNub …"
         self.error = None
         self._thread = None
@@ -294,6 +295,7 @@ class LiveMatchSession:
         """Called on the UI event loop; return (baseline_loaded, live_messages)."""
         baseline = False
         live = []
+        self.added_time_updated = False
         if self.cancelled.is_set():
             return baseline, live
         while True:
@@ -309,6 +311,7 @@ class LiveMatchSession:
                 self.status = "Historikk lastet – venter på tilkobling"
             elif kind == "message" and self._apply(*payload):
                 live.append(payload[1])
+                self.added_time_updated |= self.processor.added_time_updated
             elif kind == "status":
                 self.status = payload
                 if any(name in payload for name in ("PNAccessDeniedCategory", "PNBadRequestCategory",

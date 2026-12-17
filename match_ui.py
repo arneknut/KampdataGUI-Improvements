@@ -6,8 +6,8 @@ widgets by reference and returns the refreshable list used by other tabs.
 from bandy_app import *  # noqa: F401,F403 - preserve app-level helpers and state
 
 
-def build_lineups_ui(ctx: dict):
-    """Build the Lagoppstillinger tab and return its refreshable list widget."""
+def build_lineups_ui(ctx: dict) -> dict:
+    """Build the Lagoppstillinger tab and return its shared widgets."""
     lineups = ctx['lineups']
     config_data = ctx['config_data']
     sb_color_inputs = ctx['sb_color_inputs']
@@ -181,4 +181,4 @@ def build_lineups_ui(ctx: dict):
             lineups_list()
 
 
-    return lineups_list
+    return {'lineups_list': lineups_list, 'lineups_output': lineups_output}

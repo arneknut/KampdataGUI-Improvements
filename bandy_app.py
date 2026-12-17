@@ -4103,6 +4103,7 @@ def index() -> None:
             if not session.ready:
                 return
             snapshot = session.processor.snapshot()
+            added_time_updated = session.added_time_updated
             # The roster file is shared by Spillere/Dommere, Lagoppstillinger and
             # SPX. Only the main match can update it. History is also a valid
             # roster source, even when it contains no goals or other incidents.
@@ -4191,19 +4192,29 @@ def index() -> None:
                     log.push(f"PubNub: historikk lastet ({doc['event_count']} hendelser)")
                 if messages:
                     log.push(f"PubNub: {len(messages)} melding(er), {score_value}")
-            # Retain the old match-clock marker behaviour, but only for live main-match
-            # messages, not for history replay or any of Kamp 1-6.
+            # Follow clock and added-time updates only for live main-match messages,
+            # not for history replay or any of Kamp 1-6.
             if n == 0:
                 for message in messages:
                     if live_sessions.get(n) is not session:
                         break
                     if message.get('MatchEventType') == 'Timer':
                         command = {'Match start': 'start', 'Period start': 'start',
-                                   'Match end': 'pause'}.get(message.get('TypeName'))
+                                   'Start': 'start', 'Stop': 'pause',
+                                   'Period end': 'pause', 'Match end': 'pause'}.get(message.get('TypeName'))
                         if command:
                             result = await send_scorebug('update', {'f15': command}, quiet=True)
                             if result.get('ok'):
                                 sb_mirror_ui({'clock': 'kjører' if command == 'start' else 'pauset'})
+                # Coalesce a batch of AddedTime events into one scoreboard
+                # update, rounding only the total raw seconds for this period.
+                if messages and added_time_updated and live_sessions.get(n) is session:
+                    try:
+                        added_time = sb_normalize('f6', snapshot['clock']['added_time'] / 60)
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+                    else:
+                        await sb_apply({'f6': added_time})
 
         async def live_tick() -> None:
             for n, session in list(live_sessions.items()):
@@ -4840,7 +4851,7 @@ def index() -> None:
 
         # --- Lagoppstillinger ------------------------------------------------
         from match_ui import build_lineups_ui
-        lineups_list = build_lineups_ui({
+        _lineups_widgets = build_lineups_ui({
             'lineups': lineups,
             'config_data': config_data,
             'sb_color_inputs': sb_color_inputs,
@@ -4848,6 +4859,8 @@ def index() -> None:
             'players_match_id': players_match_id,
             'graphic_switch': graphic_switch,
         })
+        lineups_list = _lineups_widgets['lineups_list']
+        lineups_output = _lineups_widgets['lineups_output']
 
         # --- Serietabell UI ---------------------------------------------------
         from standings_ui import build_standings_ui
