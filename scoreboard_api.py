@@ -192,13 +192,10 @@ async def api_scoreboard_penalty(team: Team, result: Literal['goal', 'miss', 'cl
 
 @api_route('/api/scoreboard/penalties/{action}')
 async def api_scoreboard_penalty_rounds(action: Literal['add-round', 'remove-round', 'reset']):
-    """add-round: one more kick per team (when both have taken 5 and the last round is complete),
+    """add-round: one more kick per team at any time,
     remove-round: remove the last one, reset: back to 5 empty circles."""
     home, away = SB_STATE['pens_home'], SB_STATE['pens_away']
     if action == 'add-round':
-        if not sb_pen_can_add(home, away):
-            return api_response(invalid('A round can be added when both teams have taken at least '
-                                        f'{SB_PEN_START} kicks and the last round is complete.'))
         home, away = home + '-', away + '-'
     elif action == 'remove-round':
         if len(home) <= 1:

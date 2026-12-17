@@ -2302,12 +2302,6 @@ async def show_todays_incident(json_file: str, home_name: str, away_name: str,
     return result
 
 
-def sb_pen_can_add(home: str, away: str) -> bool:
-    """One more round only when both teams have taken 5 kicks and the last round is complete."""
-    taken = min(sum(1 for k in kicks if k != '-') for kicks in (home, away))
-    return taken >= SB_PEN_START and home[-1] != '-' and away[-1] != '-'
-
-
 CACHE_FILE_TAB = 0   # tab in the URL used to parse the cache file (the events are already in the file)
 LIVE_PAGE_TAB = 3    # tab in the URL of the real page: Kamphendelser
 

@@ -1,0 +1,686 @@
+# BandyTools API documentation
+
+**Application:** Bandy kampverktøy (KampdataGUI-Improvements)  
+**Revision:** PubNub / PlayersFix / ShootoutFix — 17 December 2026  
+**Base URL:** `http://localhost:8080`  
+**Coverage:** 60 registered API paths (57 distinct handlers, including the API index and three backwards-compatible aliases).
+
+This reference is based on the application source, not a live SPX installation. It describes the BandyTools HTTP API, which controls the GUI's data, scoreboard and SPX graphics. It is not the external NBF or PubNub API.
+
+## Contents
+
+- [Getting started](#getting-started)
+- [Authentication](#authentication)
+- [Request and response conventions](#request-and-response-conventions)
+- [Match slots and file conventions](#match-slots-and-file-conventions)
+- [API discovery](#api-discovery)
+- [PubNub live match data](#pubnub-live-match-data)
+- [Data fetching](#data-fetching)
+- [Legacy HTML cache](#legacy-html-cache)
+- [Scoreboard](#scoreboard)
+- [Suspensions (Utvisninger)](#suspensions-utvisninger)
+- [Penalty shootout (Straffekonkurranse)](#penalty-shootout-straffekonkurranse)
+- [Lineups (Lagoppstillinger)](#lineups-lagoppstillinger)
+- [SPX graphics and incident playout](#spx-graphics-and-incident-playout)
+- [Status screen (Statusskjerm)](#status-screen-statusskjerm)
+- [Automatic weather](#automatic-weather)
+- [Example workflows](#example-workflows)
+- [Source code and troubleshooting](#source-code-and-troubleshooting)
+
+## Getting started
+
+Start the application in its project directory:
+
+```powershell
+python BandyTools.py
+```
+
+Open the GUI at `http://localhost:8080`. To access the API from a controller on the same network, use the IP address of the machine running BandyTools instead of `localhost`.
+
+The following environment variables configure the application:
+
+| Variable | Default or meaning |
+|---|---|
+| `HOST` | `0.0.0.0` — HTTP listening address; use `127.0.0.1` for local-only listening. |
+| `PORT` | `8080` — BandyTools HTTP port. |
+| `BANDYTOOLS_API_TOKEN` | Unset by default — enables API token authentication when nonempty. |
+| `BANDYTOOLS_CONFIG` | Override location of the application's configuration file. |
+| `BANDYTOOLS_SAVE_DIR` | Override the default data directory; saved `SAVE_DIR` settings determine API output defaults. |
+| `SPX_BASE_URL` | `http://localhost:5656` — base URL of SPX as seen from BandyTools. |
+| `BANDY_PUBNUB_SUBSCRIBE_KEY` | Optional authorized PubNub subscription key override. |
+| `BANDYTOOLS_SCRIPT_TIMEOUT` | `900` seconds — timeout for one-shot script operations. |
+
+## Authentication
+
+When `BANDYTOOLS_API_TOKEN` is set at startup, **every request to `/api` or `/api/...` must include the token**. The API accepts either of:
+
+```http
+X-API-Key: YOUR_TOKEN
+```
+
+```http
+Authorization: Bearer YOUR_TOKEN
+```
+
+Example (PowerShell; set a real, private value before starting the application):
+
+```powershell
+$env:BANDYTOOLS_API_TOKEN = "YOUR_TOKEN"
+python BandyTools.py
+```
+
+From a separate terminal:
+
+```powershell
+curl.exe -H "X-API-Key: YOUR_TOKEN" "http://localhost:8080/api/scoreboard"
+```
+
+A missing or incorrect token results in HTTP 401:
+
+```json
+{"ok": false, "message": "Unauthorized"}
+```
+
+If the token is unset or empty, the API has no token requirement. This is intended for a trusted LAN. Because many routes affect live graphics, files and the scoreboard, do not expose the application directly to the public internet. The token middleware protects the API paths, not the entire GUI. Use a secure network/firewall or authenticated HTTPS reverse proxy for remote access. Never put the token into a query string or source repository.
+
+## Request and response conventions
+
+- Every path documented below accepts both **GET and POST**. Use GET for reading and POST for changing state or triggering playout. GET is also implemented for legacy controllers.
+- Parameters in braces, such as `{team}`, are path parameters. Replace them with an actual value.
+- All other request parameters are URL **query parameters**, including when using POST. The current handlers do not accept a JSON request body.
+- URL-encode text, non-ASCII characters, spaces, `#`, and other reserved characters. Use `%23` before a hex colour. For Windows, use `curl.exe` in PowerShell.
+- Parameters are optional unless marked **required**, or required for the selected operation. Defaults for IDs, file names, names, and logos typically come from saved configuration; unsaved edits may not be reflected by the API.
+- Normal responses are JSON. Responses returning current data have endpoint-specific fields.
+
+Typical success response from a command:
+
+```json
+{
+  "ok": true,
+  "message": "Scoreboard oppdatert."
+}
+```
+
+Typical validation error:
+
+```json
+{
+  "ok": false,
+  "kind": "invalid",
+  "message": "Give ?value=N."
+}
+```
+
+| HTTP status | Meaning |
+|---|---|
+| 200 | Successful request; read routes may directly return data. |
+| 400 | Application validation failure (for example, invalid match number or a required value missing). |
+| 401 | API token missing or incorrect. |
+| 404 | Unrecognized path. |
+| 422 | FastAPI parameter validation, such as invalid integer or unsupported path enum. Response typically has a `detail` array rather than the application envelope. |
+| 502 | An operation returned an unsuccessful result other than `kind: "invalid"`, e.g. the SPX connection or external script failed. |
+| 500 | Unexpected unhandled server error. |
+
+One-shot fetch commands run their scripts to completion before returning. They normally also return `output`, an array of up to the last 100 process-output lines. Successful incident fetches add `score` (for example, `"2 - 1"`); a legacy match-incident fetch may also contain `warning`.
+
+The scoreboard update commands return `changed` on success (internal field/state keys and their new values). A failed SPX send does not necessarily roll back local state. When retrying a failed non-idempotent operation (such as incrementing a score or adding a suspension), read the current state first. A success response for a background-process start or PubNub switch is not proof that historical data or all live messages have arrived.
+
+## Match slots and file conventions
+
+| Slot | GUI match | Default incident file |
+|---|---|---|
+| 0 | Dagens kamp | `kamphendelser.json` |
+| 1–6 | Kamp 1–6 | `kamphendelser-1.json` through `kamphendelser-6.json` |
+
+A slot number is different from an NBF `match_id` (e.g. `8426144`).
+
+Other files under the configured `SAVE_DIR`:
+
+| File | Purpose |
+|---|---|
+| `spillere.json` | Players, goalkeepers, coaches, referees. |
+| `lagoppstillinger.json` | Saved starting lineups, substitutes, staff, team colours and formations. |
+| `serietabell.json` | Tournament standings. |
+| `seriekamper.json` | Tournament matches/results. |
+| `spillerstatistikk.json` | Player statistics. |
+| `lagstatistikk.json` | Team statistics. |
+
+`output` and `players_file` refer to files on the **BandyTools server**. Relative paths are resolved against the project directory, and default filenames are constructed using the configured save directory. Certain SPX templates load fixed paths relative to SPX (e.g. `Data/spillere.json` and `Data/lagoppstillinger.json`); ensure the BandyTools output directory and the renderer's data directory correspond. Respect case-sensitive paths when running on Linux. An override of the input/output filename in an API call does not automatically change an SPX template's file path.
+
+## API discovery
+
+| Endpoint | Query parameters | Description |
+|---|---|---|
+| `/api` | None | Lists all registered paths starting with `/api/` (does not include itself). |
+
+```powershell
+curl.exe "http://localhost:8080/api"
+```
+
+## PubNub live match data
+
+Use these endpoints for the current live workflow instead of the legacy HTML cache.
+
+| Endpoint | Query parameters | Description |
+|---|---|---|
+| `/api/pubnub` | None | Returns all seven subscription states. |
+| `/api/pubnub/{n}` | None | Returns the state of slot `n`, 0–6. |
+| `/api/pubnub/{n}/{action}` | None | Starts or stops slot `n`; `action` = `start` or `stop`. |
+| `/api/auto-fetch` | None | Legacy alias of the PubNub list endpoint. |
+| `/api/auto-fetch/{n}` | None | Legacy alias of the PubNub status endpoint. |
+| `/api/auto-fetch/{n}/{action}` | None | Legacy alias of the PubNub control endpoint. |
+
+**Requirements and behavior**
+
+- An open BandyTools GUI page is required for start/stop, because it owns the subscription and the match selection. Select the match and the correct output filename on the Dagens kamper tab before starting. There is no `match_id` query parameter to these start/stop routes.
+- Each match is subscribed to its own channel: `match:<selected MatchId>:all`. The seven sessions are independent.
+- Historical PubNub messages are replayed to establish the baseline, not to automatically replay historical graphics. Live events then update the incident file and supported scoreboard/UI controls. The existing playlist settings govern automatic SPX playout.
+- Slot 0 generates goals, corners, timeouts and penalties. Slots 1–6 generate goals only (including scored penalty shots). Missed shots are excluded.
+- Only slot 0 automatically writes the shared `spillere.json`: MatchData supplies both teams and referees, TeamUpdate updates the specified team's squad. The Spillere/Dommere tab's selected output filename is used.
+- Current event time is derived from `Time` in seconds (e.g. 4980 → 83:00); older messages without a valid Time fall back to other time fields. Penalty `InfractionName` supplies the text after the first dash in `sub_type`.
+- Starting a session stops its matching legacy cache. PubNub sessions are not automatically started after an application restart.
+- A request to start with no open page returns HTTP 400. The switch status is asynchronous; poll status and inspect the GUI log/output files for history loading or connection failures. `enabled` means a session exists, not necessarily that it has connected or finished replaying history.
+
+Example single-slot status:
+
+```json
+{
+  "ok": true,
+  "n": 0,
+  "enabled": true,
+  "page_open": true,
+  "source": "pubnub"
+}
+```
+
+The all-slots result contains both `pubnub` and `auto_fetch` arrays of state objects (without the per-response `ok` field). The control result contains `ok`, `message`, and the same per-slot state fields.
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/pubnub/0/start"
+curl.exe "http://localhost:8080/api/pubnub/0"
+curl.exe -X POST "http://localhost:8080/api/pubnub/1/start"
+curl.exe -X POST "http://localhost:8080/api/pubnub/1/stop"
+```
+
+## Data fetching
+
+These are one-shot fetch commands. They run the existing Python scripts rather than initiating the PubNub subscription.
+
+| Endpoint | Optional query parameters | Default file / action |
+|---|---|---|
+| `/api/fetch/incidents` | `match_id`, `tournament_id`, `home`, `away`, `output`, `num_incidents` | Fetch main match incidents into `kamphendelser.json` (legacy cache); main scoreboard events are handled as part of the fetch. |
+| `/api/fetch/match-incidents/{n}` | `match_id`, `tournament_id`, `home`, `away`, `output`, `num_incidents` | Fetch slot `n` (1–6) incidents into `kamphendelser-{n}.json` (legacy cache, other-match filtering). |
+| `/api/fetch/players` | `match_id`, `output` | Hent spillere — writes players/referees to `spillere.json`. |
+| `/api/fetch/standings` | `tournament_id`, `output` | Hent serietabell — writes `serietabell.json`. |
+| `/api/fetch/matches` | `tournament_id`, `output` | Hent seriekamper — writes `seriekamper.json`. |
+| `/api/fetch/player-statistics` | `tournament_id`, `output` | Hent spillerstatistikk — writes `spillerstatistikk.json`. |
+| `/api/fetch/team-statistics` | `tournament_id`, `output` | Hent lagstatistikk — writes `lagstatistikk.json`. |
+| `/api/fetch/weather` | `lat`, `lon` | Fetch weather once using fetch_forecast.py; the weather template reads `./Data/first_timeseries_entry.json`. No output override here. |
+
+Common parameters:
+
+| Parameter | Meaning / default |
+|---|---|
+| `match_id` | NBF match ID; defaults to saved MATCH_ID (or PICKED_MATCHn for slot 1–6). |
+| `tournament_id` | NBF tournament ID; defaults to saved TOURNAMENT_ID (slot-specific tournament, if saved, takes precedence for match-incidents). |
+| `home`, `away` | Override the saved home/away team names used for that slot. |
+| `num_incidents` | Positive integer limit passed as a string; if omitted or empty, use configured NUM_INCIDENTS. An empty saved limit means no limit. |
+| `output` | Write to a server-side file instead of the default file under SAVE_DIR. |
+| `lat`, `lon` | Latitude, longitude, decimal degrees. Both are required together or both blank. Defaults to saved Diverse settings; if both blank, the script uses its own coordinates. |
+
+For legacy incident fetching, sport, season and region IDs are read from settings. The cache file must match the requested match and contain rendered incident data. These routes reject writing to an incident file owned by an active PubNub session. Do not use legacy fetch against an active live-match output; for current live data, start PubNub instead. API one-shot file writes should not be run concurrently against the same destination; in particular, avoid fetching players for a different match into the shared main-match roster while PubNub is active.
+
+Examples:
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/fetch/players?match_id=8426144"
+curl.exe -X POST "http://localhost:8080/api/fetch/standings?tournament_id=447656"
+curl.exe -X POST "http://localhost:8080/api/fetch/matches?tournament_id=447656"
+curl.exe -X POST "http://localhost:8080/api/fetch/weather?lat=59.74&lon=10.20"
+# Legacy cache only:
+curl.exe -X POST "http://localhost:8080/api/fetch/match-incidents/2?num_incidents=10"
+```
+
+## Legacy HTML cache
+
+The cache endpoints remain for manual compatibility. Caches are background processes separate from PubNub.
+
+| Endpoint | Query parameters | Description |
+|---|---|---|
+| `/api/cache` | None | List all seven caches and their running status. |
+| `/api/cache/{n}` | None | Read cache slot `n` (0–6). |
+| `/api/cache/{n}/{action}` | None | Start or stop slot `n`; `action` = `start` or `stop`. |
+
+Start reads the saved Innstillinger values (URL, interval, rendering mode, wait, timeout and output folder). Starting again replaces that slot's process. Starting is refused while PubNub owns the same slot. Two running caches cannot use the same output directory. The start/stop choice is written to configuration, but **this revision no longer automatically restores legacy caches on app startup**.
+
+Single-slot result:
+
+```json
+{
+  "ok": true,
+  "n": 0,
+  "name": "Cache",
+  "running": false,
+  "status": "Cache er stoppet."
+}
+```
+
+The cache names and status strings depend on the slot/process. The list endpoint returns `{"ok": true, "caches": [...]}`; start/stop also returns `message` when available.
+
+```powershell
+curl.exe "http://localhost:8080/api/cache"
+curl.exe -X POST "http://localhost:8080/api/cache/0/start"
+curl.exe -X POST "http://localhost:8080/api/cache/0/stop"
+```
+
+## Scoreboard
+
+The scoreboard state represents the values held by BandyTools, not an independent reading from the SPX renderer. Changing state sends an SPX update and mirrors it on the open scoreboard tab when available. Scoreboard names, colours, logos and the corner icon are persisted to configuration; the score, clock seed, shootout and active suspensions are runtime state.
+
+### Endpoints
+
+| Endpoint | Query parameters | Description |
+|---|---|---|
+| `/api/scoreboard` | None | Read template fields, shootout values and active suspensions. |
+| `/api/spx/scoreboard/{action}` | None | Show or hide scoreboard; `action` = `show` or `hide`. |
+| `/api/scoreboard/resend` | None | Send all current fields to SPX again. |
+| `/api/scoreboard/update` | See batch-update table below | Change several values at once. |
+| `/api/scoreboard/score/{team}/{op}` | `value` (required for set) | Set or increment/decrement goals. |
+| `/api/scoreboard/corners/{team}/{op}` | `value` (required for set) | Set or increment/decrement corners. |
+| `/api/scoreboard/corners-panel/{action}` | None | Show/hide the corners panel (`show` / `hide`). |
+| `/api/spx/scoreboard-corners/{team}` | `out` (default manual) | Show a corner lower third for `home` / `away`, or hide it with `hide`. Does not increment the count. |
+| `/api/scoreboard/clock/{command}` | None | `start`, `pause`, or `stop` (reset to clock seed). |
+| `/api/scoreboard/period/{preset}` | None | Select a period and clock seed; see presets. |
+| `/api/scoreboard/add-time` | `minutes` (default empty), `op` (optional up/down) | Set additional time or step by half a minute. |
+
+`team` for the score and corners endpoints is `home` or `away`. `op` is `up`, `down` or `set`; set requires an integer `value >= 0`. Increment/decrement changes the value by one and clamps at zero.
+
+### Batch update parameters
+
+All named parameters on `/api/scoreboard/update` are optional individually, but at least one must be supplied. Unknown parameters are rejected.
+
+| Query parameter(s) | Type / accepted values | SPX field(s) |
+|---|---|---|
+| `home_name`, `away_name` | Text | f0, f1 |
+| `home_score`, `away_score` | Nonnegative integer or step command | f2, f3 |
+| `clock_start` | MM:SS (1–3 minute digits; seconds 00–59) | f4 |
+| `period` | Nonempty text; exact text `Straffer` enables shootout fields | f5 |
+| `add_time` | Nonnegative minutes, rounded to 0.5; empty/0 hides; or step command | f6 |
+| `home_color`, `away_color` | #RRGGBB hex string; encode # as %23 | f7, f8 |
+| `home_logo`, `away_logo` | SPX asset path | f9, f10 |
+| `corners_panel` | 1/0, true/false, yes/no, on/off, show/hide | f20 |
+| `home_corners`, `away_corners` | Nonnegative integer or step command | f21, f22 |
+| `corners_icon` | Text or Unicode symbol, defaults to 🚩 when read from config if empty | f23 |
+
+For the goal, corner and add_time fields, the exact accepted step commands are `up`, `increment`, `inc`, `down`, `decrement`, `dec`. Add-time steps by 0.5 minutes and accepts comma or dot as a decimal separator. With `/api/scoreboard/add-time`, `op=up` or `op=down` takes precedence over `minutes`.
+
+### Period presets
+
+| `preset` | Period label | Clock start |
+|---|---|---|
+| first | 1. omgang | 00:00 |
+| second | 2. omgang | 45:00 |
+| third | 3. omgang | 60:00 |
+| extra1 | 1. Ekstra | 90:00 |
+| extra2 | 2. Ekstra | 105:00 |
+| penalties | Straffer | Unchanged |
+
+A period preset sets the period/clock start fields. It does not send a separate clock start command. Use the clock endpoint when needed.
+
+### Reading state
+
+Example of the returned structure (illustrative values):
+
+```json
+{
+  "ok": true,
+  "fields": {
+    "f0": "Hjemmelag",
+    "f1": "Bortelag",
+    "f2": "2",
+    "f3": "1",
+    "f4": "45:00",
+    "f5": "2. omgang",
+    "f6": "",
+    "f7": "#005B99",
+    "f8": "#D72027",
+    "f9": "",
+    "f10": "",
+    "f18": "",
+    "f19": "",
+    "f20": "1",
+    "f21": "3",
+    "f22": "2",
+    "f23": "🚩",
+    "f24": "",
+    "f25": ""
+  },
+  "penalties": {
+    "home": "-----",
+    "away": "-----"
+  },
+  "suspensions": {
+    "home": [],
+    "away": []
+  }
+}
+```
+
+Notes: `f4` is the configured clock seed, not an API readout of the current running clock. `f15` is a command field, not returned state. `f18/f19` are hidden (empty) unless the period is exactly Straffer, even though the underlying `penalties` state remains available. `f24/f25` represent active home/away suspensions as semicolon-separated records in the form `id|label|kind|remaining_seconds_or_match|revision`.
+
+### Examples
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/spx/scoreboard/show"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/update?home_name=Solberg&away_name=Drammen&home_score=0&away_score=0&home_color=%23005B99"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/score/home/up"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/score/away/set?value=2"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/corners/home/up"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/corners-panel/show"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/period/second"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/clock/start"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/add-time?minutes=2.5"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/clock/pause"
+```
+
+If PubNub is active for the main match, later feed score/corner changes can update the same UI fields; manual scores and official feed updates should be coordinated.
+
+## Suspensions (Utvisninger)
+
+These calls manage timed dismissals and match penalties, not penalty shootout kicks. The team is `home` or `away`.
+
+| Endpoint | Query parameters | Description |
+|---|---|---|
+| `/api/scoreboard/suspension/{team}` | `number` (required), `type` or `minutes` (required alternative), `kind` (optional) | Add a suspension and begin its countdown. |
+| `/api/scoreboard/suspension/{team}/set` | `id` and `time` (required) | Set remaining time; zero removes that suspension. |
+| `/api/scoreboard/suspension/{team}/clear` | `id` (optional) | Remove one suspension or clear all for the team if omitted. |
+
+Use either a preset `type`, or custom `minutes` and optional `kind`:
+
+| `type` | Duration | Kind/colour |
+|---|---|---|
+| 5 | 5 min | white |
+| 10 | 10 min | blue |
+| red-mild | 10 min | red |
+| red-grov | Rest of match; no countdown | red |
+
+`number` is the player's shirt number (string, nonempty). Custom `minutes` is a positive integer. `kind` can be `white`, `blue`, `red` or empty; the default is white for 5 minutes and blue for 10. If `type` is given, its preset takes precedence. For `set`, `time` accepts MM:SS or decimal minutes (comma or dot). Zero removes the penalty.
+
+The add result includes an `id` string. Read the actual suspension ID from the result or `/api/scoreboard` before calling set/clear. A response entry in `suspensions.home` may look like:
+
+```json
+{
+  "id": "1",
+  "label": "#7",
+  "kind": "white",
+  "seconds_left": 270,
+  "match": false
+}
+```
+
+Match penalties have `seconds_left: null` and `match: true`. Expired timed penalties are removed when active suspensions are evaluated. Showing a main-match penalty incident via the normal playout workflow can count its suspension automatically; avoid adding the same penalty again by API.
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/scoreboard/suspension/home?number=7&type=5"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/suspension/away?number=9&type=red-grov"
+curl.exe "http://localhost:8080/api/scoreboard"
+# Replace 1 with the actual ID returned for this penalty
+curl.exe -X POST "http://localhost:8080/api/scoreboard/suspension/home/set?id=1&time=03%3A30"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/suspension/home/clear?id=1"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/suspension/away/clear"
+```
+
+## Penalty shootout (Straffekonkurranse)
+
+| Endpoint | Query parameters | Description |
+|---|---|---|
+| `/api/scoreboard/penalties/{team}/{result}` | `kick` (optional, one-based integer) | Record goal, miss, or clear for home/away. |
+| `/api/scoreboard/penalties/{action}` | None | `add-round`, `remove-round`, or `reset`. |
+
+- The initial series has five circles per team. Each string contains one character per kick: `G` = goal, `M` = miss, `-` = not taken.
+- `result` is `goal`, `miss` or `clear`. With no kick supplied, the handler uses the first unplayed kick. Give an explicit kick number to clear/modify a recorded result.
+- **add-round (Ny serie)** is always permitted. It appends one empty kick per team, even if earlier kicks have not been taken.
+- `remove-round` removes the last kick for both teams (including its recorded result, if any); the length cannot be reduced below one.
+- `reset` returns both teams to five empty kicks.
+- Shootout data is rendered only when the period is `Straffer`. It is held separately from normal match goal totals; registering a shootout goal does not increment the ordinary score.
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/scoreboard/period/penalties"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/penalties/reset"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/penalties/home/goal?kick=1"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/penalties/away/miss?kick=1"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/penalties/add-round"
+curl.exe "http://localhost:8080/api/scoreboard"
+```
+
+The example produces `"G-----"` and `"M-----"` in the underlying penalty state, assuming each command succeeds and no other operator changes it.
+
+## Lineups (Lagoppstillinger)
+
+Players must be available in `spillere.json` (from PubNub or the manual/API player fetch). Team path parameter is `home` or `away`.
+
+| Endpoint | Query parameters | Description |
+|---|---|---|
+| `/api/lineups` | `players_file` | Read both current lineups, squads and available formations. |
+| `/api/lineups/save` | `output`, `players_file` | Save both lineups to `lagoppstillinger.json` (or output override); response includes `file`. |
+| `/api/lineups/{team}/formation` | `formation` (required), `players_file` | Set formation, preserving slot numbers. |
+| `/api/lineups/{team}/player` | `position` (required), `number` (optional), `players_file` | Set/clear one position; a player already assigned elsewhere swaps places. |
+| `/api/lineups/{team}/set` | `players` and/or `formation` (at least one required), `players_file` | Set an entire lineup and optionally formation. |
+| `/api/lineups/{team}/reset` | `players_file` | Reset the team's players to default selection, keeping formation. |
+
+Supported formations are `1-1-2-2-2-2-1` (default) and `1-1-2-2-1-3-1`. `position` accepts the one-based slot number 1–11 or a position label from the formation, case-insensitively. `number` is a shirt number (omitted/blank clears that slot). The `players` string for the whole team is comma-separated in formation order, with blank entries for empty positions; fewer than eleven are padded with empty slots. Duplicate/unknown shirt numbers are rejected. The default squad uses a supported starter flag if present, otherwise the keeper and first ten numbered players. Check the formation and player roles after updating.
+
+A successful GET `/api/lineups` contains `ok`, `home`, `away`, `squad` and `formations`. Each team snapshot contains `team`, `color`, `formation`, `players` (slot, number, fullName, firstName, lastName, captain), `substitutes`, and `staff`. `squad.home` and `squad.away` provide shirt numbers, names, positions and captain flags; `formations` maps names to position-label lists. Lineup mutations return both team snapshots and a message, rather than the entire squad/formation index.
+
+```powershell
+curl.exe "http://localhost:8080/api/lineups"
+curl.exe -X POST "http://localhost:8080/api/lineups/home/formation?formation=1-1-2-2-1-3-1"
+curl.exe -X POST "http://localhost:8080/api/lineups/home/player?position=Keeper&number=1"
+curl.exe -X POST "http://localhost:8080/api/lineups/home/set?players=1,2,3,4,5,6,7,8,9,10,11"
+curl.exe -X POST "http://localhost:8080/api/lineups/save"
+curl.exe -X POST "http://localhost:8080/api/spx/lineup-field/show"
+```
+
+Use shirt numbers present in the selected match's squad. Changes are managed by shared application state, then saved explicitly to the lineup file or by showing the field with `save=true`. Automatic PubNub roster refreshes keep valid same-match picks, but reset/redraw when necessary; do not assume shirt numbers remain stable after roster corrections.
+
+## SPX graphics and incident playout
+
+In this section `{action}` = `show` or `hide`, which maps to SPX play/stop. `out` is **milliseconds** (e.g. 20000 = 20 seconds) or `manual` for an indefinite graphic. The default is route-dependent. A numeric value in seconds belongs to the incident endpoints' `duration`, not `out`.
+
+### Team and competition graphics
+
+| Endpoint | Optional query parameters | Description |
+|---|---|---|
+| `/api/spx/players/{action}` | `out` (accepted; currently forced manual) | Show team/player lists from fixed SPX players JSON path. |
+| `/api/spx/lineup-field/{action}` | `out` (accepted; currently forced manual), `save` (bool, true), `players_file` | Show both teams on the field; show saves current lineups first unless save=false. |
+| `/api/spx/referees/{action}` | `out` (accepted; currently forced manual) | Show referees from spillere.json. |
+| `/api/spx/standings/{action}` | `out` (20000), `logo`, `tournament_id`, `tournament` | Show standings. tournament is displayed heading; defaults to the saved ID's name (or ID). |
+| `/api/spx/points-league/{action}` | `out` (manual), `logo` | Poengligaen. |
+| `/api/spx/penalty-league/{action}` | `out` (manual), `logo` | Buseligaen. |
+| `/api/spx/last-matches/{action}` | `home`, `away`, `out` (manual) | Latest matches for the two selected teams; names default to settings. |
+| `/api/spx/todays-matches` | None | Show today's matches with the saved team names and scores from the default incident files (manual duration). |
+| `/api/spx/todays-matches/hide` | None | Hide the daily match summary. |
+
+`logo` defaults to the configured default logo on routes that accept it. Graphics relying on data files require those files to be prepared first. The standings ID/name affects the heading, not a fresh standings download; fetch the intended tournament separately.
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/spx/players/show"
+curl.exe -X POST "http://localhost:8080/api/spx/referees/hide"
+curl.exe -X POST "http://localhost:8080/api/spx/standings/show?out=10000"
+curl.exe -X POST "http://localhost:8080/api/spx/todays-matches"
+curl.exe -X POST "http://localhost:8080/api/spx/todays-matches/hide"
+```
+
+### Match incidents
+
+| Endpoint | Optional query parameters | Description |
+|---|---|---|
+| `/api/show/incidents` | `incident`, `home`, `away`, `logo`, `duration`, `output` | Show one main-match incident using the configured event graphic. |
+| `/api/show/match-info/{n}` | `incident`, `home`, `away`, `logo`, `duration`, `output` | Show a goal/match-info graphic for slot n (1–6), including the configured pling audio. |
+
+| Parameter | Meaning |
+|---|---|
+| `incident` | One-based event number in the JSON file's event array. Omit to select the first playable entry in the GUI's incident ordering (fallback to first entry if none qualify). It is not a PubNub event ID or time. Be aware the file may change during live operation. |
+| `home`, `away` | Team names; default to saved match settings. |
+| `logo` | Logo asset path; defaults to LOGO_FILE. |
+| `duration` | Seconds (e.g. 8 or 7.5); converted to SPX milliseconds. Also accepts manual. Defaults to saved DURATION. |
+| `output` | Despite its name, **reads** this existing incident JSON file; defaults to the slot's normal incident file. |
+
+Both team names, logo, duration and a valid event number must resolve to nonempty values. The incident must be of a type supported by the selected graphic. A normal main-match penalty playout also counts the applicable penalty for the scoreboard; supplying an explicit output override uses the generic incident playout without that main-match suspension side effect.
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/show/incidents?incident=1&duration=8"
+curl.exe -X POST "http://localhost:8080/api/show/match-info/2?duration=10"
+```
+
+### Diverse graphics
+
+| Endpoint | Optional query parameters | Description |
+|---|---|---|
+| `/api/spx/lower-third/{action}` | `header`, `info`, `logo`, `out` (manual), `n` (1) | Generic info lower third. n = 1–4 selects saved info settings. |
+| `/api/spx/image/{action}` | `image`, `x`, `y`, `width`, `height`, `out` (manual), `n` (1) | Image frame; n = 1–4 selects saved image settings. |
+| `/api/spx/logo-frame/{action}` | `logo`, `x`, `y`, `width`, `height`, `out` (manual) | Logo in a frame. |
+| `/api/spx/weather/{action}` | `location`, `out` (manual) | Show/hide the weather graphic; location defaults to the saved heading/location. |
+| `/api/spx/clear-all-layers` | None | Stop all SPX layers and clear BandyTools' on-air state/reset clock tracking. |
+
+Image and logo frame positions and sizes are pixels on a 1920×1080 canvas; coordinates and dimensions must parse as numbers on show. The file/asset path must be nonempty (after applying saved settings). Omitted Diverse parameters use the corresponding saved values. Several shortcuts share SPX layers/templates, so showing a second info or image may replace the first. `clear-all-layers` is global and should be used deliberately during a broadcast.
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/spx/lower-third/show?header=Velkommen&info=Bandy&out=8000"
+curl.exe -X POST "http://localhost:8080/api/spx/image/show?n=1"
+curl.exe -X POST "http://localhost:8080/api/spx/weather/show?location=Drammen"
+curl.exe -X POST "http://localhost:8080/api/spx/lower-third/hide"
+# Stops all SPX graphics:
+curl.exe -X POST "http://localhost:8080/api/spx/clear-all-layers"
+```
+
+## Status screen (Statusskjerm)
+
+| Endpoint | Optional query parameters | Description |
+|---|---|---|
+| `/api/status-screen` | None | Read status text and on-air flag. |
+| `/api/status-screen/text` | `text` (empty clears) | Set status text and update the graphic immediately if on air. |
+| `/api/spx/status-screen/{action}` | `text` | Show/hide status screen, using scoreboard names, colours, logos, score/corners and the goals JSON. Show can set the text first. |
+
+The status screen graphic is manual duration and reads the main event file from the fixed SPX path `Data/kamphendelser.json`. The text endpoint returns on-air tracking from BandyTools and does not report the SPX update result separately.
+
+Example status response:
+
+```json
+{"ok": true, "text": "Pause", "on_air": true}
+```
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/spx/status-screen/show?text=Pause"
+curl.exe -X POST "http://localhost:8080/api/status-screen/text?text=Full%20tid"
+curl.exe "http://localhost:8080/api/status-screen"
+curl.exe -X POST "http://localhost:8080/api/spx/status-screen/hide"
+```
+
+## Automatic weather
+
+| Endpoint | Optional query parameters | Description |
+|---|---|---|
+| `/api/weather/auto/{action}` | `lat`, `lon`, `interval` | Start/stop the weather background process. `action` = start or stop. |
+
+Latitude/longitude must be supplied together or both left empty (latitude -90 to 90, longitude -180 to 180). Omitted values use the saved Diverse settings. `interval` is a positive number of **minutes**; if the resulting value is blank, default is 5. Starting again replaces the current process. Stopping when not running is a successful no-op. This controls data retrieval, not showing/hiding the weather graphic.
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/weather/auto/start?lat=59.74&lon=10.20&interval=5"
+curl.exe -X POST "http://localhost:8080/api/weather/auto/stop"
+```
+
+## Example workflows
+
+### Before a broadcast
+
+1. Open the GUI, select Dagens kamp and any additional matches, check settings and save directory.
+2. Start PubNub for each chosen slot. Wait until history has loaded and verify the incident and player files.
+3. Read the scoreboard; if required, set team names/colours/logos and period seed.
+4. Show the scoreboard, then start the clock when the match starts.
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/pubnub/0/start"
+curl.exe -X POST "http://localhost:8080/api/pubnub/1/start"
+curl.exe "http://localhost:8080/api/pubnub/0"
+curl.exe "http://localhost:8080/api/scoreboard"
+curl.exe -X POST "http://localhost:8080/api/spx/scoreboard/show"
+curl.exe -X POST "http://localhost:8080/api/scoreboard/clock/start"
+```
+
+### Python controller example
+
+Using the standard library (no extra HTTP dependency); set BANDYTOOLS_API_TOKEN in the controller's environment if the server requires it:
+
+```python
+import json
+import os
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+BASE = "http://localhost:8080"
+TOKEN = os.getenv("BANDYTOOLS_API_TOKEN", "")
+
+def call(path, *, method="GET", timeout=15, **params):
+    query = "?" + urlencode(params) if params else ""
+    headers = {"X-API-Key": TOKEN} if TOKEN else {}
+    req = Request(BASE + path + query, headers=headers, method=method)
+    with urlopen(req, timeout=timeout) as response:
+        return json.load(response)
+
+# Read current state without affecting SPX.
+print(call("/api/scoreboard"))
+
+# Mutating example: use only during an authorized operator test.
+# print(call("/api/scoreboard/score/home/set", method="POST", value=2))
+# print(call("/api/scoreboard/penalties/add-round", method="POST"))
+# One-shot fetch scripts may need a much longer client timeout.
+```
+
+On 400/401/422/502, Python raises HTTPError; inspect the returned response body. Do not automatically retry a non-idempotent operation without checking its state.
+
+### End broadcast
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/scoreboard/clock/stop"
+curl.exe -X POST "http://localhost:8080/api/pubnub/0/stop"
+curl.exe -X POST "http://localhost:8080/api/pubnub/1/stop"
+curl.exe -X POST "http://localhost:8080/api/spx/scoreboard/hide"
+```
+
+Stop any other active slots and automatic weather if appropriate. Use the global clear-all-layers endpoint only if all live graphics should be stopped.
+
+## Source code and troubleshooting
+
+### Implementation map
+
+| File | Responsibility | Registered paths |
+|---|---|---:|
+| `match_api.py` | API index and lineup operations | 7 |
+| `scoreboard_api.py` | Scoreboard, clock, corners, suspension, shootout and corner graphic | 16 |
+| `spx_api.py` | SPX graphics and incident playout | 17 |
+| `config_api.py` | Status, cache, PubNub, alias routes and weather auto | 12 |
+| `fetch_api.py` | One-shot fetch commands | 8 |
+| `api_common.py` | Shared route decorator, response mapping, defaults | — |
+| `api_routes.py` | Imports the API modules to register routes | — |
+| `bandy_app.py` | Authentication, configuration, state and UI/SPX coordination | — |
+| `live_match_service.py` | PubNub subscription/history, incident normalization | — |
+| `live_players_service.py` | Shared main-match roster JSON | — |
+
+Total: 60 route paths, all with GET and POST.
+
+### Common problems
+
+| Problem | What to check |
+|---|---|
+| API cannot be reached | BandyTools running, HOST/PORT correct, network/firewall settings. |
+| HTTP 401 | Supply the correct X-API-Key or Bearer token. Restart BandyTools after changing the environment variable. |
+| HTTP 400 when starting PubNub | Open the BandyTools GUI; select slot MatchId and output file. If the switch cannot start, inspect its status/log. |
+| Live historical data empty | Verify selected match ID, PubNub history permissions/retention and log counts. The history reader supports both encoded and plain channel keys. |
+| HTTP 502 | Check SPX_BASE_URL, renderer reachability, assets, script output and network. Re-read current state before retrying a mutation. |
+| Wrong score/players on screen | Verify main match vs slot, saved config, respective JSON paths, roster/fetch mismatch and template data directory. |
+| Legacy incident fetch refused | PubNub may own the output file; stop that slot before using the cache. |
+| 422 for a request | Inspect FastAPI's detail field for invalid query types or path enum values. |
+| API command succeeds but graphic not visible | Check SPX template availability, data-file path, on-air layer conflicts, duration, and renderer. API success means the operation returned successfully, not that the rendered graphic was visually verified. |
+
+This document was checked against the registered decorators and request signatures in the latest project revision. It does not claim live network, GUI or SPX endpoint execution. If future code changes introduce or remove routes, regenerate the route inventory and update this document.

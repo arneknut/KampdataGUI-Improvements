@@ -403,15 +403,6 @@ def build_scoreboard_ui(ctx: dict) -> None:
                 sb_getters['f18'] = lambda: sb_pen_text('f18')
                 sb_getters['f19'] = lambda: sb_pen_text('f19')
 
-                pen_add = {'button': None}
-
-                def sb_pen_can_add() -> bool:
-                    """One more round (sudden death) may be added only when both teams have
-                        taken at least 5 kicks and the last round is complete for both."""
-                    taken = [sum(1 for kick in kicks if kick) for kicks in sb_pens.values()]
-                    last_done = all(kicks and kicks[-1] for kicks in sb_pens.values())
-                    return min(taken) >= PEN_START_KICKS and last_done
-
                 def sb_pen_store() -> None:
                     """Keep the shared state (what the API reads) in step with the buttons."""
                     SB_STATE['pens_home'] = ''.join(k or '-' for k in sb_pens['f18'])
@@ -428,8 +419,6 @@ def build_scoreboard_ui(ctx: dict) -> None:
                 @ui.refreshable
                 def sb_pen_rows() -> None:
                     sb_pen_store()
-                    if pen_add['button'] is not None:
-                        pen_add['button'].set_enabled(sb_pen_can_add())
                     for field, label in (('f18', 'Hjemmelag'), ('f19', 'Bortelag')):
                         with ui.row().classes('items-center gap-1 no-wrap'):
                             ui.label(label).classes('w-20 text-sm')
@@ -445,8 +434,6 @@ def build_scoreboard_ui(ctx: dict) -> None:
                     await sb_push(field)
 
                 async def sb_pen_add() -> None:
-                    if not sb_pen_can_add():
-                        return
                     for kicks in sb_pens.values():
                         kicks.append('')
                     sb_pen_rows.refresh()
@@ -470,11 +457,8 @@ def build_scoreboard_ui(ctx: dict) -> None:
                     ui.label('Straffekonkurranse (klikk: mål ● / bom ✖ / tom ○)').classes('font-bold')
                     sb_pen_rows()
                     with ui.row().classes('items-center gap-2'):
-                        pen_add['button'] = ui.button('Ny serie', icon='add', on_click=sb_pen_add) \
-                            .props('outline dense')
-                        pen_add['button'].set_enabled(sb_pen_can_add())
-                        pen_add['button'].tooltip('Aktiv når begge lag har tatt minst 5 straffer og '
-                                                  'siste serie er ferdig')
+                        ui.button('Ny serie', icon='add', on_click=sb_pen_add) \
+                            .props('outline dense').tooltip('Legg til én straffe for hvert lag')
                         ui.button('Fjern siste', icon='remove', on_click=sb_pen_remove).props('outline dense')
                         ui.button('Nullstill', icon='restart_alt', on_click=sb_pen_reset).props('outline dense')
 
