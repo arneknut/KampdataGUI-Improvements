@@ -90,7 +90,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn('def build_match_dashboard_ui(ctx: dict)', ui_text)
         self.assertIn('build_match_dashboard_ui({', self.text)
         self.assertNotIn('with ui.tab_panel(todays_matches):', self.text)
-        for name in ('auto_fetch_control', 'on_playout_switch', 'on_pause_switch',
+        for name in ('pubnub_control', 'on_playout_switch', 'on_pause_switch',
                      'fetch_incidents', 'fetch_match_incidents', 'fetch_match_list',
                      'match_picker', 'todays_matches_rows', 'update_todays_matches_on_air'):
             self.assertIn(f"'{name}': {name}", self.text)

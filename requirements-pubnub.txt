@@ -1,0 +1,2 @@
+# Additional dependency for the existing NiceGUI application.
+pubnub>=10.0,<11

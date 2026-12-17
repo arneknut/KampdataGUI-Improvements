@@ -21,6 +21,7 @@ class MatchProcessor:
         self.players: dict[str, dict[str, Any]] = {}
         self.events: dict[str, dict[str, Any]] = {}
         self.event_order: list[str] = []
+        self.deleted_events: set[str] = set()
         self.clock: dict[str, Any] = {
             "period": None,
             "period_name": None,
@@ -74,6 +75,7 @@ class MatchProcessor:
         if message.get("ClearHistory"):
             self.events.clear()
             self.event_order.clear()
+            self.deleted_events.clear()
 
     def _handle_team_update(self, message: dict[str, Any]) -> None:
         team = message.get("Team")
@@ -106,7 +108,7 @@ class MatchProcessor:
     def _store_event(self, message: dict[str, Any]) -> None:
         # ClientId is the stable link used by Delete messages. Fall back to Id.
         event_id = self._key(message.get("ClientId")) or self._key(message.get("Id"))
-        if event_id is None:
+        if event_id is None or event_id in self.deleted_events:
             return
         if event_id not in self.events:
             self.event_order.append(event_id)
@@ -114,6 +116,8 @@ class MatchProcessor:
 
     def _delete_event(self, message: dict[str, Any]) -> None:
         deleted_id = self._key(message.get("DeletedEventClientId"))
+        if deleted_id:
+            self.deleted_events.add(deleted_id)
         if deleted_id and deleted_id in self.events:
             del self.events[deleted_id]
             try:

@@ -56,29 +56,33 @@ async def api_cache_control(n: int, action: Literal['start', 'stop']):
         result = start_cache_page(cache_settings(api_config(), n), n)
     return api_response({**result, **_cache_state(n)})
 
+@api_route('/api/pubnub')
 @api_route('/api/auto-fetch')
 async def api_auto_fetch_all():
-    """All 'Hent automatisk' switches (0 = Dagens kamp, 1-6 = Kamp 1-6)."""
-    return {'ok': True, 'auto_fetch': [auto_fetch_state(n) for n in CACHES]}
+    """All 'PubNub' switches (0 = Dagens kamp, 1-6 = Kamp 1-6)."""
+    states = [auto_fetch_state(n) for n in CACHES]
+    return {'ok': True, 'pubnub': states, 'auto_fetch': states}
 
+@api_route('/api/pubnub/{n}')
 @api_route('/api/auto-fetch/{n}')
 async def api_auto_fetch_status(n: int):
     if n not in CACHES:
         return api_response(invalid(f'Unknown match {n}. Use 0-{NUM_MATCHES}.'))
     return {'ok': True, **auto_fetch_state(n)}
 
+@api_route('/api/pubnub/{n}/{action}')
 @api_route('/api/auto-fetch/{n}/{action}')
 async def api_auto_fetch_control(n: int, action: Literal['start', 'stop']):
-    """The **Hent automatisk** switch of Dagens kamp (`n` = 0) or Kamp `n` (1-6). The fetching is
+    """The **PubNub** switch of Dagens kamp (`n` = 0) or Kamp `n` (1-6). The fetching is
     done by the open BandyTools page, so a page must be open (400 otherwise)."""
     if n not in CACHES:
         return api_response(invalid(f'Unknown match {n}. Use 0-{NUM_MATCHES}.'))
     state = auto_fetch_state(n)
     if not state['page_open']:
-        return api_response(invalid('Hent automatisk runs in the open BandyTools page: open it in a '
+        return api_response(invalid('PubNub runs in the open BandyTools page: open it in a '
                                     'browser first.'))
     AUTO_SWITCHES[n].value = action == 'start'
-    return {'ok': True, 'message': f"Hent automatisk {'på' if action == 'start' else 'av'}.",
+    return {'ok': True, 'message': f"PubNub {'på' if action == 'start' else 'av'}.",
             **auto_fetch_state(n)}
 
 @api_route('/api/weather/auto/{action}')

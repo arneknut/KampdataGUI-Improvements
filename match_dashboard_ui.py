@@ -8,10 +8,8 @@ from bandy_app import *  # shared NiceGUI objects, constants and pure helpers
 
 def build_match_dashboard_ui(ctx: dict) -> dict:
     """Build the daily matches tab and return widgets referenced elsewhere in index()."""
-    auto_fetch_control = ctx['auto_fetch_control']
+    pubnub_control = ctx['pubnub_control']
     away_team = ctx['away_team']
-    cache_status_badge = ctx['cache_status_badge']
-    cache_switch = ctx['cache_switch']
     config_data = ctx['config_data']
     fetch_incidents = ctx['fetch_incidents']
     fetch_match_incidents = ctx['fetch_match_incidents']
@@ -81,11 +79,8 @@ def build_match_dashboard_ui(ctx: dict) -> dict:
                     with ui.row().classes('items-center gap-3'):
                         ui.label('Dagens kamp').classes('text-h5')
                         # the output field is created further down
-                        output_status_badge(lambda: incidents_output)
-                        cache_status_badge(0)
-                        cache_switch(0)
-                        incidents_auto_status = auto_fetch_control(
-                            0, fetch_incidents, lambda: incidents_log)
+                        output_status_badge(lambda: incidents_output, 0)
+                        incidents_auto_status = pubnub_control(0)
                     incidents_tournament = tournament_select('TournamentId').props('outlined dense readonly').classes('flex-1 min-w-0')
                     incidents_match_id = match_select('MatchId', on_change=on_incidents_match_picked)
                     with ui.row().classes('w-full no-wrap items-start gap-2'):
@@ -112,7 +107,7 @@ def build_match_dashboard_ui(ctx: dict) -> dict:
                                                     str(Path(config_data['SAVE_DIR']) / 'kamphendelser.json'))
                     incidents_log = ui.log(max_lines=500).classes('w-full').style('height: 100px;')
                     with ui.row().style('gap: 20px;'):
-                        incidents_button = ui.button('Hent kamphendelser', icon='bolt').props('color=#285f6f')
+                        incidents_button = ui.button('Oppdater fra PubNub', icon='bolt').props('color=#285f6f')
                         incidents_button.on_click(fetch_incidents)
                         show_incident_button = ui.button('Vis kamphendelse', icon='bolt').props('color=#285f6f')
                         show_incident_button.on_click(request_main_incident)
@@ -123,12 +118,8 @@ def build_match_dashboard_ui(ctx: dict) -> dict:
                         with ui.row().classes('items-center gap-3'):
                             ui.label(f'Kamp {n}').classes('text-h5')
                             # the output field is created further down
-                            output_status_badge(lambda n=n: match_output.get(n))
-                            cache_status_badge(n)
-                            cache_switch(n)
-                            auto_status = auto_fetch_control(
-                                n, lambda auto, n=n: fetch_match_incidents(n, auto),
-                                lambda n=n: match_log[n])
+                            output_status_badge(lambda n=n: match_output.get(n), n)
+                            auto_status = pubnub_control(n)
                         picked = str(config_data[f'PICKED_MATCH{n}'] or '').strip() or None
                         with ui.row().classes('w-full no-wrap items-center gap-2'):
                             match_tournament[n] = match_tournament_select(n) \
@@ -165,7 +156,7 @@ def build_match_dashboard_ui(ctx: dict) -> dict:
                                                        match_incident_file(n))
                         match_log[n] = ui.log(max_lines=500).classes('w-full').style('height: 100px;')
                         with ui.row().style('gap: 20px;'):
-                            match_fetch_button[n] = ui.button('Hent kamphendelser', icon='bolt') \
+                            match_fetch_button[n] = ui.button('Oppdater fra PubNub', icon='bolt') \
                                 .props('color=#285f6f')
                             match_fetch_button[n].on_click(lambda n=n: fetch_match_incidents(n))
                             match_show_button[n] = ui.button('Vis kamphendelse', icon='bolt') \

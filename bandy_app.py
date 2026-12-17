@@ -65,6 +65,8 @@ from config_service import (
     remember_switch as _config_remember_switch,
 )
 
+from live_match_service import LiveMatchSession, incident_document
+
 from match_utils import (
     _to_int, event_time_seconds, format_event_time, format_match_time,
     is_goal_type, name_tokens, score_text,
@@ -902,6 +904,10 @@ def load_current_score(path: Path) -> str | None:
     events = data.get('events') if isinstance(data, dict) else None
     if not isinstance(events, list):
         return None
+    if data.get('source') == 'pubnub':
+        score = data.get('score') or {}
+        if isinstance(score.get('home'), int) and isinstance(score.get('away'), int):
+            return f"{score['home']} - {score['away']}"
     scores: list[tuple[int, int]] = []
     for ev in events:
         if not isinstance(ev, dict):
@@ -2219,7 +2225,8 @@ def load_counted_cards(path: Path) -> set[str]:
     return _load_counted_cards(path)
 
 
-async def count_penalty_card(json_file: str, incident: str, log: ui.log | None) -> None:
+async def count_penalty_card(json_file: str, incident: str, log: ui.log | None,
+                             loaded: tuple[dict, str | None, str | None] | None = None) -> None:
     """If incident number `incident` is an "Utvisning" that has not been counted before,
     add it to the team's penalties on the scoreboard ("#7: 05:00", counting down at once).
     When a penalty is not added, the reason is written to `log`."""
@@ -2230,7 +2237,7 @@ async def count_penalty_card(json_file: str, incident: str, log: ui.log | None) 
             log.push(f'Scoreboard: utvisningen ble ikke lagt til ({reason}).')
 
     try:
-        item, home_name, away_name = load_incident(
+        item, home_name, away_name = loaded if loaded is not None else load_incident(
             resolve_path(json_file.strip()), int(str(incident).strip()))
     except (OSError, ValueError):
         return
@@ -2283,10 +2290,14 @@ async def show_todays_incident(json_file: str, home_name: str, away_name: str,
                                log: ui.log | None, button: ui.button | None) -> dict:
     """'Vis kamphendelse' for Dagens kamp: show_incidents(), and when SPX has accepted a
     penalty, count its card on the scoreboard."""
+    try:
+        loaded = load_incident(resolve_path(json_file.strip()), int(str(incident).strip()))
+    except (OSError, ValueError, TypeError):
+        loaded = None
     result = await show_incidents(json_file, home_name, away_name, logo_file, duration,
                                   incident, log, button)
-    if result.get('ok'):
-        await count_penalty_card(json_file, incident, log)
+    if result.get('ok') and loaded is not None:
+        await count_penalty_card(json_file, incident, log, loaded=loaded)
     return result
 
 
@@ -2432,6 +2443,9 @@ async def get_incidents(match_id: str, tournament_id: str, sport_id: str, season
             return {'ok': False, 'kind': 'invalid', 'message': message}
         return invalid(message)
 
+    if json_output and any(resolve_path(json_output).resolve() == getattr(session, 'output_path', None)
+                           for session in LIVE_MATCH_SESSIONS.values()):
+        return refuse('Output-filen brukes av PubNub. Stopp PubNub før cache-henting.')
     if not (match_id and tournament_id and sport_id and season_id and region_id and json_output):
         return refuse('Please fill in MatchId, TournamentId, Output filename and the '
                   'Sport/Sesong/Region IDs (Innstillinger).')
@@ -2462,9 +2476,13 @@ async def get_incidents(match_id: str, tournament_id: str, sport_id: str, season
         INCIDENTS_SCRIPT, args,
         log, button, f'Done. Incidents for match {match_id} saved.', quiet=quiet,
     )
-    if result.get('ok'):
+    if result.get('ok') and not any(
+            resolve_path(json_output).resolve() == getattr(session, 'output_path', None)
+            for session in LIVE_MATCH_SESSIONS.values()):
         await split_scoreboard_events(raw_output, json_output, match_id, scoreboard)
     else:
+        if result.get('ok'):
+            result = refuse('PubNub ble startet under cache-henting; cache-resultatet ble forkastet.')
         try:
             resolve_path(raw_output).unlink(missing_ok=True)
         except OSError:
@@ -2743,6 +2761,8 @@ def _start_cache_page(values: dict, n: int = 0) -> dict:
     """'Start cache': (re)starts cache_page.py for cache n with the CACHE_* settings in
     `values`. A running process for the same number is replaced, so changed settings apply;
     the other caches are not touched."""
+    if n in LIVE_MATCH_SESSIONS:
+        return invalid('Stopp PubNub før du starter cache for denne kampen.')
     cache = CACHES[n]
     url = str(values.get('CACHE_URL') or '').strip()
     if not url:
@@ -3020,7 +3040,7 @@ def restore_caches() -> None:
             print(f'[startup] {CACHES[n].name}: {result["message"]}', flush=True)
 
 
-app.on_startup(restore_caches)
+# Legacy caches are no longer automatically restored; PubNub handles the dashboard.
 
 
 # Field geometry in "landscape" units (taken from your reference image).
@@ -3242,7 +3262,15 @@ LINEUP_HOOKS: dict = {'refresh': None}       # set by the page: redraws the Lago
 LINEUPS_FILENAME = 'lagoppstillinger.json'
 STATUS_STATE: dict = {'text': ''}            # the status text (Pause / Full tid)
 STATUS_HOOKS: dict = {'set_text': None}      # set by the page: shows a text set through the API
-AUTO_SWITCHES: dict = {}                     # 'Hent automatisk' switch of match 0..N of the open page
+AUTO_SWITCHES: dict = {}                     # backwards-compatible API handle for PubNub switches
+LIVE_MATCH_SESSIONS: dict[int, LiveMatchSession] = {}
+
+def stop_all_live_matches() -> None:
+    for session in LIVE_MATCH_SESSIONS.values():
+        session.stop()
+    LIVE_MATCH_SESSIONS.clear()
+
+app.on_shutdown(stop_all_live_matches)
 
 
 def lineup_prepare(side: str, team: dict | None) -> tuple[dict[str, dict], list[str | None], str, list[dict], bool]:
@@ -3355,12 +3383,11 @@ def status_screen_fields() -> dict[str, str]:
 
 
 def auto_fetch_state(n: int) -> dict:
-    """'Hent automatisk' of match n. It runs in the open BandyTools page, so it can only be
+    """PubNub of match n. It runs in the open BandyTools page, so it can only be
     switched from the API while a page is open (`page_open`)."""
     switch = AUTO_SWITCHES.get(n)
     alive = switch is not None and not getattr(switch, 'is_deleted', False)
-    remembered = n in switch_numbers(api_config(), 'AUTO_FETCH_ENABLED')
-    return {'n': n, 'enabled': bool(switch.value) if alive else remembered, 'page_open': alive}
+    return {'n': n, 'enabled': n in LIVE_MATCH_SESSIONS, 'page_open': alive, 'source': 'pubnub'}
 
 
 @ui.page('/')
@@ -3967,58 +3994,219 @@ def index() -> None:
                 value = latest_event_number(path, match_info) or value
             select.set_options(options, value=value)
 
-        auto_switches: dict[int, ui.switch] = {}   # 'Hent automatisk' of match 0..N
+        # --- PubNub controls (one independent subscription per selected match) ---
+        live_sessions: dict[int, LiveMatchSession] = {}
+        live_switches: dict[int, ui.switch] = {}
+        live_status: dict[int, ui.label] = {}
+        live_pending: dict[int, list[str]] = {}
+        live_documents: dict[int, dict] = {}
+        live_targets: dict[int, tuple[str, Path]] = {}
+        live_managed: set[int] = set()
+        client = ui.context.client
 
-        def auto_fetch_control(n: int, fetch: Callable,
-                               log: Callable[[], ui.log]) -> ui.label:
-            """The 'Hent automatisk' switch of match n and its status text; the text is
-            returned, so it can be moved away from the switch. `fetch(auto=True)` runs one
-            fetch; the interval (Innstillinger) is counted from start to start, and a new
-            fetch never starts before the previous one has finished."""
-            state = {'started': 0.0, 'busy': False, 'error': ''}
-            restored = n in switch_numbers(config_data, 'AUTO_FETCH_ENABLED')
-            switch = auto_switches[n] = AUTO_SWITCHES[n] = ui.switch('Hent automatisk', value=restored)
-            status = ui.label('Automatisk henting starter ...' if restored else '') \
-                .classes('text-caption')
+        def live_fields(n: int):
+            if n == 0:
+                return (incidents_match_id, incidents_output, hometeam_name, awayteam_name,
+                        incidents_score, incident, incidents_log)
+            return (match_pickers[n], match_output[n], home_team[n], away_team[n],
+                    match_score[n], match_incident[n], match_log[n])
 
-            def on_switch() -> None:
-                remember_switch('AUTO_FETCH_ENABLED', n, bool(switch.value))
-                state.update(started=0.0, error='')
-                status.set_text('Automatisk henting starter ...' if switch.value else '')
+        def stop_live(n: int, *, update_ui=True) -> None:
+            session = live_sessions.pop(n, None)
+            if session:
+                session.stop()
+                if LIVE_MATCH_SESSIONS.get(n) is session:
+                    LIVE_MATCH_SESSIONS.pop(n, None)
+            live_pending.pop(n, None)
+            live_targets.pop(n, None)
+            if update_ui:
+                playout_queue[:] = [e for e in playout_queue if e['n'] != n]
+                update_playout_label()
+                if n in live_switches:
+                    live_switches[n].value = False
+                    live_status[n].set_text('PubNub stoppet')
 
-            async def tick() -> None:
-                if not switch.value or state['busy']:
+        def cleanup_live() -> None:
+            for n in list(live_sessions):
+                stop_live(n, update_ui=False)
+            for n, switch in live_switches.items():
+                if AUTO_SWITCHES.get(n) is switch:
+                    AUTO_SWITCHES.pop(n, None)
+
+        # A reconnecting browser keeps its page; closing/deleting the page releases its feeds.
+        if hasattr(client, 'on_delete'):
+            client.on_delete(cleanup_live)
+        else:
+            client.on_disconnect(cleanup_live)
+
+        def pubnub_control(n: int) -> ui.label:
+            switch = live_switches[n] = ui.switch('PubNub', value=False)
+            if n not in LIVE_MATCH_SESSIONS:
+                AUTO_SWITCHES[n] = switch
+            status = live_status[n] = ui.label('PubNub stoppet').classes('text-caption')
+
+            def on_switch(e) -> None:
+                if not e.value:
+                    if n in live_sessions:
+                        stop_live(n)
                     return
-                now = asyncio.get_running_loop().time()
-                if now - state['started'] < auto_fetch_interval(default_auto_interval.value):
+                if n in live_sessions:
                     return
-                state.update(started=now, busy=True)
                 try:
-                    result = await fetch(auto=True)
-                except Exception as exc:   # keep the automatic fetching alive
-                    traceback.print_exc()
-                    result = {'ok': False, 'message': f'{exc!r}'}
-                finally:
-                    state['busy'] = False
-                if result is None or not switch.value:   # skipped, or switched off meanwhile
-                    return
-                clock = datetime.now().strftime('%H:%M:%S')
-                if result['ok']:
-                    state['error'] = ''
-                    status.set_text(f'Sist hentet {clock}. {result.get("warning", "")}'.strip())
-                    return
-                status.set_text(f'Feil {clock}: {result["message"]}')
-                # the script output goes to the log once per new error, not every time
-                if result['message'] != state['error']:
-                    state['error'] = result['message']
-                    for line in result.get('output') or [result['message']]:
-                        log().push(line)
+                    match, output, *_ = live_fields(n)
+                    match_id = str(match.value or '').strip()
+                    filename = str(output.value or '').strip()
+                    if not filename or not filename.lower().endswith('.json'):
+                        raise ValueError('Velg en JSON-fil for kamphendelser')
+                    path = resolve_path(filename).resolve()
+                    if n in LIVE_MATCH_SESSIONS:
+                        raise ValueError('Kampen styres allerede fra en annen åpen side')
+                    if any(path == target for _, target in live_targets.values()) or any(
+                            path == getattr(other, 'output_path', None)
+                            for other in LIVE_MATCH_SESSIONS.values()):
+                        raise ValueError('Hver PubNub-kamp må ha sin egen output-fil')
+                    session = LiveMatchSession(match_id, n)
+                    session.output_path = path
+                    # No HTML cache is needed while PubNub is active.
+                    if CACHES[n].running():
+                        stop_cache_page(n)
+                    live_targets[n] = (match_id, path)
+                    live_sessions[n] = LIVE_MATCH_SESSIONS[n] = session
+                    AUTO_SWITCHES[n] = switch
+                    live_managed.add(n)
+                    live_pending[n] = []
+                    live_documents.pop(n, None)
+                    playout_queue[:] = [entry for entry in playout_queue if entry['n'] != n]
+                    session.start()
+                    status.set_text('Kobler til PubNub …')
+                except Exception as exc:
+                    stop_live(n)
+                    status.set_text(f'PubNub: {exc}')
+                    ui.notify(str(exc), type='negative')
 
             switch.on_value_change(on_switch)
-            ui.timer(0.2, tick)
             return status
 
-        def output_status_badge(get_field: Callable[[], ui.input | None]) -> ui.badge:
+        def live_event_number(n: int, event_id: str) -> str | None:
+            document = live_documents.get(n) or {}
+            return next((str(i) for i, event in enumerate(document.get('events', []), 1)
+                         if event.get('event_id') == event_id), None)
+
+        async def publish_live(n: int, session: LiveMatchSession, baseline: bool,
+                               messages: list[dict], *, force=False) -> None:
+            match, output, home, away, score, select, log = live_fields(n)
+            match_id, path = live_targets[n]
+            # Re-check routing before any file or UI update.
+            if (str(match.value or '').strip() != match_id or
+                    resolve_path(str(output.value or '').strip()).resolve() != path):
+                stop_live(n)
+                live_status[n].set_text('MatchId/output endret – start PubNub på nytt')
+                return
+            if not session.ready:
+                return
+            snapshot = session.processor.snapshot()
+            # Operator-entered names take priority, but fill missing names from the feed.
+            if not home.value and snapshot['match'].get('HomeTeam'):
+                home.value = snapshot['teams']['home']
+            if not away.value and snapshot['match'].get('AwayTeam'):
+                away.value = snapshot['teams']['away']
+            doc = incident_document(snapshot, match_id, n, home.value, away.value)
+            old = live_documents.get(n)
+            new_ids = {e['event_id'] for e in doc['events']}
+            before = {e['event_id'] for e in (old or {}).get('events', [])}
+            if baseline:
+                # History and live messages may arrive together; keep the true baseline.
+                historical = incident_document(session.baseline_snapshot, match_id, n, home.value, away.value)
+                before = {event['event_id'] for event in historical['events']}
+            if old != doc or force:
+                _config_atomic_write_json(path, doc)
+                live_documents[n] = doc
+                options, _ = load_incidents(path)
+                selected = str(select.value or '')
+                try:
+                    selected_id = (old or {})['events'][int(selected) - 1]['event_id'] if int(selected) > 0 else ''
+                except (KeyError, IndexError, ValueError, TypeError):
+                    selected_id = ''
+                value = live_event_number(n, selected_id) if selected_id else None
+                if new_ids - before or not value:
+                    value = next(iter(options), None)
+                select.set_options(options, value=value)
+                score_value = f"{doc['score']['home']} - {doc['score']['away']}"
+                if force or old is None or doc['score'] != old['score']:
+                    score.value = score_value
+                    if n == 0:
+                        for key, val in (('f2', doc['score']['home']), ('f3', doc['score']['away'])):
+                            if key in SB_UI_SETTERS:
+                                SB_UI_SETTERS[key](str(val))
+                    await update_todays_matches_on_air()
+                if n == 0 and (force or old is None or doc['teams']['corners'] != old['teams']['corners']):
+                    for key, side in (('f21', 'home'), ('f22', 'away')):
+                        if key in SB_UI_SETTERS:
+                            SB_UI_SETTERS[key](str(doc['teams']['corners'][side]))
+                if live_sessions.get(n) is not session:
+                    return
+                pending = live_pending[n]
+                pending[:] = [eid for eid in pending if eid in new_ids]
+                # Never play a Delete as a new lower third or replay an edited goal.
+                for event in doc['events']:
+                    eid = event['event_id']
+                    if eid and eid not in before and eid not in pending:
+                        pending.append(eid)
+                playout_queue[:] = [entry for entry in playout_queue
+                                    if entry['n'] != n or not entry.get('live_id')
+                                    or entry['live_id'] in new_ids]
+                reset_new_data(n, str(path))
+                update_new_data_badges()
+                update_playout_label()
+                if baseline:
+                    log.push(f"PubNub: historikk lastet ({doc['event_count']} hendelser)")
+                if messages:
+                    log.push(f"PubNub: {len(messages)} melding(er), {score_value}")
+            # Retain the old match-clock marker behaviour, but only for live main-match
+            # messages, not for history replay or any of Kamp 1-6.
+            if n == 0:
+                for message in messages:
+                    if live_sessions.get(n) is not session:
+                        break
+                    if message.get('MatchEventType') == 'Timer':
+                        command = {'Match start': 'start', 'Period start': 'start',
+                                   'Match end': 'pause'}.get(message.get('TypeName'))
+                        if command:
+                            result = await send_scorebug('update', {'f15': command}, quiet=True)
+                            if result.get('ok'):
+                                sb_mirror_ui({'clock': 'kjører' if command == 'start' else 'pauset'})
+
+        async def live_tick() -> None:
+            for n, session in list(live_sessions.items()):
+                if live_sessions.get(n) is not session:
+                    continue
+                try:
+                    match, output, *_ = live_fields(n)
+                    match_id, path = live_targets[n]
+                    if (str(match.value or '').strip() != match_id or
+                            resolve_path(str(output.value or '').strip()).resolve() != path):
+                        stop_live(n)
+                        live_status[n].set_text('MatchId/output endret – start PubNub på nytt')
+                        continue
+                    baseline, messages = session.drain()
+                    if session.error:
+                        raise RuntimeError(session.error)
+                    live_status[n].set_text(session.status)
+                    if baseline or messages:
+                        await publish_live(n, session, baseline, messages)
+                except Exception as exc:
+                    stop_live(n)
+                    live_status[n].set_text(f'PubNub-feil: {exc}')
+                    live_fields(n)[-1].push(f'PubNub-feil: {exc}')
+
+        async def refresh_live(n: int) -> dict:
+            session = live_sessions.get(n)
+            if session is None or not session.ready:
+                return invalid('Start PubNub og vent til historikken er lastet.')
+            await publish_live(n, session, False, [], force=True)
+            return {'ok': True, 'message': 'PubNub-data oppdatert.'}
+
+        def output_status_badge(get_field: Callable[[], ui.input | None], slot: int | None = None) -> ui.badge:
             """A badge that shows OK (green) while the file named in the output field is at
             most STATUS_MAX_AGE seconds old, otherwise Fail (red). `get_field` is called on
             every update, so the field may be created after the badge."""
@@ -4026,28 +4214,13 @@ def index() -> None:
 
             def update() -> None:
                 field = get_field()
-                ok = field is not None and file_is_fresh(field.value)
+                session = live_sessions.get(slot) if slot is not None else None
+                ok = (session.ready and not session.error and
+                      ('ConnectedCategory' in session.status or 'ReconnectedCategory' in session.status)
+                      if session is not None else field is not None and file_is_fresh(field.value))
                 badge.set_text('OK' if ok else 'Fail')
                 badge.props(f'color={"positive" if ok else "negative"}')
 
-            ui.timer(1.0, update)
-            return badge
-
-        def cache_status_badge(n: int) -> ui.badge:
-            """A badge that shows 'Cache OK' (green) while the cache_page.py process of
-            cache n is running, otherwise 'Cache Fail' (red). The tooltip has the same status
-            text as on Innstillinger."""
-            badge = ui.badge('Cache Fail', color='negative').classes('text-sm px-3 py-1')
-            with badge:
-                tooltip = ui.tooltip(cache_status(n))
-
-            def update() -> None:
-                ok = CACHES[n].running()
-                badge.set_text('Cache OK' if ok else 'Cache Fail')
-                badge.props(f'color={"positive" if ok else "negative"}')
-                tooltip.set_text(cache_status(n))
-
-            update()
             ui.timer(1.0, update)
             return badge
 
@@ -4079,44 +4252,8 @@ def index() -> None:
             switch.on_value_change(on_switch)
             ui.timer(1.0, follow)
 
-        async def fetch_match_incidents(n: int, auto: bool = False) -> dict | None:
-            """'Hent kamphendelser' for match n: its own MatchId and its own json file.
-            The Settings fields are looked up when the button is clicked, so it is fine
-            that they are created further down. With `auto` there are no messages or log
-            output; None means the fetch was skipped."""
-            match_id, output = match_pickers[n].value, (match_output[n].value or '')
-            lock = fetch_lock(output)
-            if auto and lock.locked():
-                return None
-            async with lock:
-                result = await get_incidents(
-                    match_id, match_tournament[n].value,
-                    default_sport_id.value, default_season_id.value,
-                    default_region_id.value, default_num_incidents.value,
-                    home_team[n].value, away_team[n].value,
-                    output, None if auto else match_log[n],
-                    None if auto else match_fetch_button[n],
-                    EXCLUDED_TYPES_OTHERS, cache_page_url=match_cache_page_url(n), quiet=auto)
-            warning = match_cache_warning(n, match_id)
-            if warning:
-                result['warning'] = warning
-                if not auto:
-                    ui.notify(warning, type='warning')
-            if (match_pickers[n].value != match_id or (match_output[n].value or '') != output
-                    or (auto and not result['ok'])):
-                return result   # failed, or another match was picked while fetching
-            # Reload the Hendelse list from the file that was just written
-            if output.strip():
-                path = resolve_path(output.strip())
-                if auto:
-                    refresh_incidents_quietly(match_incident[n], path, True)
-                else:
-                    refresh_match_incident_options(n, path)
-                score = load_current_score(path)
-                if score and is_new_value((n, match_id, output, 'score'), score, auto):
-                    match_score[n].value = score   # the summary row follows at once
-                    await update_todays_matches_on_air()
-            return result
+        async def fetch_match_incidents(n: int, auto: bool = False) -> dict:
+            return await refresh_live(n)
 
         async def show_match_incident(n: int) -> None:
             """'Vis kamphendelse' for match n. Awaited by NiceGUI (not started with
@@ -4125,15 +4262,22 @@ def index() -> None:
                                  match_logo[n].value, match_duration[n].value,
                                  match_incident[n].value, match_log[n], match_show_button[n])
 
-        async def show_match_infos(n: int, incident_no: str | None = None) -> None:
+        async def show_match_infos(n: int, incident_no: str | None = None) -> dict:
             """'Vis kamphendelse' for match n. Awaited by NiceGUI (not started with
             asyncio.create_task), so the handler keeps its UI context."""
             reset_new_data(n, match_output[n].value)
             update_new_data_badges()
-            await show_match_info(match_output[n].value, home_team[n].value, away_team[n].value,
+            no = incident_no or match_incident[n].value
+            eid = live_id_at(n, no)
+            if is_scoreboard_incident(match_output[n].value, no, True):
+                return invalid('Kamp 1–6 viser bare mål.')
+            result = await show_match_info(match_output[n].value, home_team[n].value, away_team[n].value,
                                  match_logo[n].value, match_duration[n].value,
-                                 incident_no or match_incident[n].value, match_log[n],
+                                 no, match_log[n],
                                  match_show_button[n], audio_file=default_pling_audio.value)
+            if result.get('ok'):
+                mark_live_shown(n, eid)
+            return result
 
         # --- Live Data -------------------------------------------------------
         raw_live = config_data.get('LIVE_MATCHES')
@@ -4244,8 +4388,9 @@ def index() -> None:
             """Match n (0 = Dagens kamp) has been changed: switch off 'Hent automatisk',
             delete the event file of the old match, and what is waiting or remembered
             from it."""
-            if n in auto_switches:
-                auto_switches[n].value = False
+            stop_live(n)
+            live_managed.discard(n)
+            live_documents.pop(n, None)
             for key in [k for k in fetched_values if k[0] == n]:
                 del fetched_values[key]
             playout_queue[:] = [e for e in playout_queue if e['n'] != n]
@@ -4254,6 +4399,9 @@ def index() -> None:
             if not output:
                 return
             path = resolve_path(output)
+            if any(path.resolve() == getattr(session, 'output_path', None)
+                   for session in LIVE_MATCH_SESSIONS.values()):
+                return  # another browser owns the file
             # only event files, whatever has been typed in 'Output filename'
             if not (path.name.lower().startswith('kamphendelser') and path.suffix.lower() == '.json'):
                 return
@@ -4321,51 +4469,8 @@ def index() -> None:
                 current = first_playable(options)
             incident.set_options(incident_options_with(options, current), value=current)
 
-        async def fetch_incidents(auto: bool = False) -> dict | None:
-            """'Hent kamphendelser'. With `auto` there are no messages or log output, and
-            the score and corners are only written when they have changed in the match
-            data; None means the fetch was skipped."""
-            match_id, output = incidents_match_id.value, (incidents_output.value or '')
-            lock = fetch_lock(output)
-            if auto and lock.locked():
-                return None
-            async with lock:
-                result = await get_incidents(
-                    match_id, incidents_tournament.value,
-                    default_sport_id.value, default_season_id.value,
-                    default_region_id.value, default_num_incidents.value,
-                    hometeam_name.value, awayteam_name.value,
-                    output, None if auto else incidents_log,
-                    None if auto else incidents_button, EXCLUDED_TYPES_TODAYS_MATCH, quiet=auto,
-                    scoreboard=True)
-            if (incidents_match_id.value != match_id or (incidents_output.value or '') != output
-                    or (auto and not result['ok'])):
-                return result   # failed, or another match was picked while fetching
-            # Reload the Hendelse list from the file that was just written
-            if output.strip():
-                path = resolve_path(output.strip())
-                if auto:
-                    refresh_incidents_quietly(incident, path)
-                else:
-                    refresh_incident_options(path)
-                score = load_current_score(path)
-                if score and is_new_value((0, match_id, output, 'score'), score, auto):
-                    incidents_score.value = score
-                    # The goals of the Scoreboard tab: 'H - B' -> f2 (home) / f3 (away)
-                    for key, value in zip(('f2', 'f3'), (p.strip() for p in score.split('-'))):
-                        setter = SB_UI_SETTERS.get(key)
-                        if setter:
-                            setter(value)
-                    await update_todays_matches_on_air()   # the summary row follows at once
-                # The corners of the Scoreboard tab (same as pressing + / - there; sent live
-                # when "Live" is on)
-                corners = load_corners(path)
-                if corners and is_new_value((0, match_id, output, 'corners'), corners, auto):
-                    for key, value in zip(('f21', 'f22'), corners):
-                        setter = SB_UI_SETTERS.get(key)
-                        if setter:
-                            setter(str(value))
-            return result
+        async def fetch_incidents(auto: bool = False) -> dict:
+            return await refresh_live(0)
 
         # --- New data badges (top of Dagens kamper) ------------------------------
         new_data_badges: dict[int, ui.badge] = {}
@@ -4376,7 +4481,7 @@ def index() -> None:
                 field = match_output.get(n) if n else incidents_output
                 if field is None:
                     continue
-                new = check_new_data(n, field.value)
+                new = bool(live_pending.get(n)) if n in live_managed else check_new_data(n, field.value)
                 name = f'Kamp {n}' if n else 'Dagens kamp'
                 badge.set_text(f'{name}: NY DATA' if new else f'{name}: ingen nye')
                 badge.props(f'color={"orange-9" if new else "grey-8"}')
@@ -4413,7 +4518,8 @@ def index() -> None:
         def playout_entry_text(entry: dict) -> str:
             """'Kamp - Hendelse' of one queue entry, e.g. 'Kamp 3 - 12:34 - Mål - ...'."""
             n = entry['n']
-            no = entry['incident'] or latest_incident_of(n)
+            no = (live_event_number(n, entry['live_id']) if entry.get('live_id')
+                  else entry['incident'] or latest_incident_of(n))
             select = incident if n == 0 else match_incident.get(n)
             label = ''
             if select is not None and no:
@@ -4442,14 +4548,39 @@ def index() -> None:
                 if not texts:
                     ui.label('Spillelisten er tom').classes('playout-line').style('opacity: 0.6;')
 
-        def enqueue_playout(n: int, incident_no: str | None = None, manual: bool = False) -> bool:
-            """Put a match in the queue. Dagens kamp goes before all other matches."""
-            if manual:
+        def live_id_at(n: int, incident_no: str | None) -> str | None:
+            try:
+                i = int(incident_no or 0)
+                return live_documents[n]['events'][i - 1]['event_id'] if i > 0 else None
+            except (KeyError, IndexError, TypeError, ValueError):
+                return None
+
+        def mark_live_shown(n: int, eid: str | None) -> None:
+            if eid:
+                pending = live_pending.get(n, [])
+                if eid in pending:
+                    pending.remove(eid)
+                playout_queue[:] = [e for e in playout_queue if not
+                                    (e['n'] == n and e.get('live_id') == eid)]
+                update_new_data_badges()
+                update_playout_label()
+
+        def enqueue_playout(n: int, incident_no: str | None = None, manual: bool = False,
+                            live_id: str | None = None) -> bool:
+            """Queue by stable PubNub event ID, not a file position that can change on Delete."""
+            if n in live_documents and manual and not live_id:
+                live_id = live_id_at(n, incident_no)
+                if not live_id:
+                    return False
+            if live_id:
+                if any(e['n'] == n and e.get('live_id') == live_id for e in playout_queue):
+                    return False
+            elif manual:
                 if any(e['n'] == n and e['incident'] == incident_no for e in playout_queue):
                     return False
             elif any(e['n'] == n for e in playout_queue):
                 return False
-            entry = {'n': n, 'incident': incident_no, 'manual': manual}
+            entry = {'n': n, 'incident': incident_no, 'manual': manual, 'live_id': live_id}
             if n == 0:
                 pos = 0
                 for i, e in enumerate(playout_queue):
@@ -4470,7 +4601,10 @@ def index() -> None:
             if playout_switch is None or not playout_switch.value:
                 return
             for n in range(NUM_MATCHES + 1):
-                if is_new_data(n):
+                if n in live_managed:
+                    for eid in live_pending.get(n, []):
+                        enqueue_playout(n, live_id=eid)
+                elif is_new_data(n):
                     enqueue_playout(n)
 
         playout_state = {'last': 0.0}   # time.monotonic() of the last playout
@@ -4494,10 +4628,18 @@ def index() -> None:
                 entry = playout_queue.pop(0)
                 update_playout_label()
                 n = entry['n']
-                if not entry['manual'] and not is_new_data(n):
-                    continue    # already shown by hand: take the next one
-                # new events: the event with the highest time (a clicked event is kept)
-                incident_no = entry['incident'] or latest_incident_of(n)
+                eid = entry.get('live_id')
+                if eid:
+                    if not entry['manual'] and eid not in live_pending.get(n, []):
+                        continue
+                    incident_no = live_event_number(n, eid)
+                    if not incident_no:
+                        mark_live_shown(n, eid)
+                        continue
+                else:
+                    if not entry['manual'] and not is_new_data(n):
+                        continue
+                    incident_no = entry['incident'] or latest_incident_of(n)
                 field = match_output.get(n) if n else incidents_output
                 path_text = field.value if field is not None else ''
                 if not incident_no:
@@ -4507,6 +4649,7 @@ def index() -> None:
                 # (also not when one of them is the event selected in the "Hendelse" list)
                 if not incident_no or is_scoreboard_incident(path_text, incident_no, n > 0):
                     reset_new_data(n, path_text)     # nothing to play: it is not queued again
+                    mark_live_shown(n, eid)
                     update_new_data_badges()
                     continue
                 playout_state['last'] = time.monotonic()
@@ -4561,21 +4704,23 @@ def index() -> None:
                 take_from_queue(n)
             await show_match_infos(n)
 
-        async def show_main_incident(incident_no: str | None = None) -> None:
+        async def show_main_incident(incident_no: str | None = None) -> dict:
             """'Vis kamphendelse' for Dagens kamp (directly, without the queue)."""
             reset_new_data(0, incidents_output.value)
             update_new_data_badges()
-            await show_todays_incident(
+            no = incident_no or incident.value
+            eid = live_id_at(0, no)
+            result = await show_todays_incident(
                 incidents_output.value, hometeam_name.value, awayteam_name.value,
-                logofile.value, duration.value, incident_no or incident.value,
-                incidents_log, show_incident_button)
+                logofile.value, duration.value, no, incidents_log, show_incident_button)
+            if result.get('ok'):
+                mark_live_shown(0, eid)
+            return result
 
         from match_dashboard_ui import build_match_dashboard_ui
         _dashboard_widgets = build_match_dashboard_ui({
-            'auto_fetch_control': auto_fetch_control,
+            'pubnub_control': pubnub_control,
             'away_team': away_team,
-            'cache_status_badge': cache_status_badge,
-            'cache_switch': cache_switch,
             'config_data': config_data,
             'fetch_incidents': fetch_incidents,
             'fetch_match_incidents': fetch_match_incidents,
@@ -4641,6 +4786,7 @@ def index() -> None:
         source = _dashboard_widgets['source']
         summary_match = _dashboard_widgets['summary_match']
         summary_score = _dashboard_widgets['summary_score']
+        ui.timer(0.25, live_tick)
 
 
         # --- Spillere / dommere UI -------------------------------------------
@@ -4834,7 +4980,6 @@ def index() -> None:
                         'HOME_TEAM_NAME': default_home_team_name.value,
                         'AWAY_TEAM_NAME': default_away_team_name.value,
                         'NUM_INCIDENTS': default_num_incidents.value,
-                        'AUTO_FETCH_INTERVAL': f'{auto_fetch_interval(default_auto_interval.value):g}',
                         'LOGO_FILE': default_logo_file.value or '',
                         'LOGO_DIR': (default_logo_dir.value or '').strip(),
                         'PLING_AUDIO_FILE': (default_pling_audio.value or '').strip(),
@@ -5003,8 +5148,6 @@ def index() -> None:
                                 default_away_team_name = text_input('Bortelag navn', config_data['AWAY_TEAM_NAME']) \
                                     .classes(replace='flex-1 min-w-0')
                             default_num_incidents = text_input('Antall hendelser', config_data['NUM_INCIDENTS'])
-                            default_auto_interval = text_input('Intervall for automatisk henting (sekunder)',
-                                                            str(config_data['AUTO_FETCH_INTERVAL']))
                             default_logo_file = logo_select('Logo fil')
                             with ui.row().classes('w-full no-wrap items-start gap-2'):
                                 default_duration = text_input('Varighet (sekunder)', config_data['DURATION']) \
@@ -5154,7 +5297,7 @@ def index() -> None:
                     ui.timer(2.0, lambda: cache_label.set_text(cache_status(n)))
 
                 ui.separator()
-                ui.label('Cache av kampside (cache_page.py)').classes('text-h5 w-full')
+                ui.label('Eldre cache-funksjon (valgfritt)').classes('text-h5 w-full')
                 with ui.card().props('flat bordered').classes('w-full shrink-0 gap-2'):
                     cache_controls(0)
                     ui.label('Kampdata leses raskt fra cache-filen (file://) uten nettleser når kopien er statisk '
@@ -5164,10 +5307,8 @@ def index() -> None:
                             ).classes('text-caption')
 
                 ui.separator()
-                ui.label('Cache av Dagens kamper (cache_page.py)').classes('text-h5 w-full')
-                ui.label('Hver kamp har sin egen cache-prosess og mappe. «Bruk valgt kamp» bruker «Velg kamp N». '
-                         '«Hent kamphendelser» for kamp N leser alltid latest.html i mappen til '
-                         'cache kamp N.').classes('text-caption')
+                ui.label('Eldre cache-funksjon for Kamp 1–6').classes('text-h5 w-full')
+                ui.label('Cache er kun en eldre reservefunksjon/API. Dagens kamper bruker PubNub.').classes('text-caption')
                 with ui.card().props('flat bordered').classes('w-full shrink-0 gap-2'):
                     for n in range(1, NUM_MATCHES + 1):
                         with ui.expansion(f'Cache kamp {n}', icon='cached').classes('w-full') as expansion:
