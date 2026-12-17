@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from copy import deepcopy
 from typing import Any
+from live_players_service import LiveRoster, ROSTER_EVENT_TYPES
 
 
 class MatchProcessor:
@@ -19,6 +20,7 @@ class MatchProcessor:
     def __init__(self) -> None:
         self.match: dict[str, Any] = {}
         self.players: dict[str, dict[str, Any]] = {}
+        self.roster = LiveRoster()
         self.events: dict[str, dict[str, Any]] = {}
         self.event_order: list[str] = []
         self.deleted_events: set[str] = set()
@@ -47,7 +49,9 @@ class MatchProcessor:
         )
 
     def _add_players(self, players: list[dict[str, Any]] | None, team: str | None = None) -> None:
-        for player in players or []:
+        if not isinstance(players, list) or not all(isinstance(p, dict) for p in players):
+            return
+        for player in players:
             player_id = self._key(player.get("Id"))
             if player_id is None:
                 continue
@@ -132,6 +136,8 @@ class MatchProcessor:
 
         event_type = message.get("MatchEventType")
         self.last_message_type = event_type
+        if event_type in ROSTER_EVENT_TYPES:
+            self.roster.apply(message)
 
         if event_type == "MatchData":
             self._load_match_data(message)

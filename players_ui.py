@@ -107,18 +107,24 @@ def build_players_ui(ctx: dict) -> dict:
             home_players_list()
             away_players_list()
 
-            async def fetch_players() -> None:
-                await get_players(players_match_id.value, players_output.value, players_log, players_button)
+            def refresh_players(reset_lineups: bool = True) -> None:
                 home_players_list.refresh()
                 away_players_list.refresh()
                 referees_list.refresh()
-                lineups_state['state'].clear()
-                lineups_state['formation'].clear()
+                if reset_lineups:
+                    lineups_state['state'].clear()
+                    lineups_state['formation'].clear()
                 get_lineups_list().refresh()
+
+            async def fetch_players() -> None:
+                await get_players(players_match_id.value, players_output.value, players_log, players_button)
+                refresh_players()
 
             players_button.on_click(fetch_players)
 
     return {
         'players_match_id': players_match_id,
         'players_output': players_output,
+        'players_log': players_log,
+        'refresh_players': refresh_players,
     }

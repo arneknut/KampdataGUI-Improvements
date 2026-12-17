@@ -66,6 +66,7 @@ from config_service import (
 )
 
 from live_match_service import LiveMatchSession, incident_document
+from live_players_service import ROSTER_EVENT_TYPES, sync_players_file
 
 from match_utils import (
     _to_int, event_time_seconds, format_event_time, format_match_time,
@@ -4059,6 +4060,9 @@ def index() -> None:
                     if not filename or not filename.lower().endswith('.json'):
                         raise ValueError('Velg en JSON-fil for kamphendelser')
                     path = resolve_path(filename).resolve()
+                    roster_filename = str(players_output.value or '').strip()
+                    if roster_filename and path == resolve_path(roster_filename).resolve():
+                        raise ValueError('Kamphendelser-filen må være forskjellig fra spillerfilen')
                     if n in LIVE_MATCH_SESSIONS:
                         raise ValueError('Kampen styres allerede fra en annen åpen side')
                     if any(path == target for _, target in live_targets.values()) or any(
@@ -4105,6 +4109,37 @@ def index() -> None:
             if not session.ready:
                 return
             snapshot = session.processor.snapshot()
+            # The roster file is shared by Spillere/Dommere, Lagoppstillinger and
+            # SPX. Only the main match can update it. History is also a valid
+            # roster source, even when it contains no goals or other incidents.
+            if n == 0 and (baseline or force or any(
+                    m.get('MatchEventType') in ROSTER_EVENT_TYPES for m in messages)):
+                try:
+                    roster_filename = str(players_output.value or '').strip()
+                    if roster_filename:
+                        update = sync_players_file(
+                            n, session.processor.roster, match_id,
+                            resolve_path(roster_filename),
+                            (target[1] for target in live_targets.values()))
+                        if update is not None:
+                            selection_changed = str(players_match_id.value or '') != match_id
+                            if selection_changed:
+                                players_match_id.set_options(options_with(match_id), value=match_id)
+                            if update.changed or selection_changed or baseline or force:
+                                _players_widgets['refresh_players'](
+                                    reset_lineups=update.match_changed or selection_changed)
+                            if update.changed:
+                                data = update.document
+                                roster_msg = (f"PubNub: spillere oppdatert ({len(data['homeTeam']['players'])} "
+                                              f"hjemme / {len(data['awayTeam']['players'])} borte, "
+                                              f"{len(data['referees'])} dommere)")
+                                _players_widgets['players_log'].push(roster_msg)
+                                log.push(roster_msg)
+                except Exception as exc:
+                    # A player-file failure must not stop the live event feed.
+                    roster_msg = f'PubNub: kunne ikke oppdatere spillerfilen: {exc}'
+                    _players_widgets['players_log'].push(roster_msg)
+                    log.push(roster_msg)
             # Operator-entered names take priority, but fill missing names from the feed.
             if not home.value and snapshot['match'].get('HomeTeam'):
                 home.value = snapshot['teams']['home']
