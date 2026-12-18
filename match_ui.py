@@ -11,6 +11,7 @@ def build_lineups_ui(ctx: dict) -> dict:
     lineups = ctx['lineups']
     config_data = ctx['config_data']
     sb_color_inputs = ctx['sb_color_inputs']
+    sb_logo_inputs = ctx['sb_logo_inputs']
     players_output = ctx['players_output']
     players_match_id = ctx['players_match_id']
     graphic_switch = ctx['graphic_switch']
@@ -28,8 +29,17 @@ def build_lineups_ui(ctx: dict) -> dict:
             return ((inp.value if inp is not None else None)
                     or config_data.get(f'SCOREBOARD_{side.upper()}_COLOR') or default)
 
+        def scoreboard_team_logo(side: str) -> str:
+            """Use the live scoreboard selection, including an explicitly cleared logo."""
+            inp = sb_logo_inputs.get(side)
+            if inp is not None:
+                return str(inp.value or '').strip()
+            return str(config_data.get(f'SCOREBOARD_{side.upper()}_LOGO') or '').strip()
+
         def lineup_card(side: str, team: dict | None, fallback: str, fill: str, text_color: str) -> None:
             team_d = team if isinstance(team, dict) else {}
+            logo = scoreboard_team_logo(side)
+            logo_href = lineup_logo_href(logo)
             starters = split_lineup(team_d)[0]
             # the picks made earlier are kept, unless they don't fit this squad (shared with the API)
             by_num, state, fmt_name, staff, assumed = lineup_prepare(side, team_d)
@@ -44,7 +54,7 @@ def build_lineups_ui(ctx: dict) -> dict:
                                       FORMATIONS[fmt[0]]['slots'])
 
             def svg_now() -> str:
-                return bandy_field_svg(height='75vh', overlay=overlay_now())
+                return bandy_field_svg(height='75vh', overlay=overlay_now(), logo_href=logo_href)
 
             def redraw() -> None:
                 try:
@@ -52,7 +62,7 @@ def build_lineups_ui(ctx: dict) -> dict:
                 except AttributeError:
                     field.content = svg_now()
                 bench = [p for n, p in by_num.items() if n not in state]
-                lineup_export[side] = lineup_snapshot(side, team_d, fallback, fill)
+                lineup_export[side] = lineup_snapshot(side, team_d, fallback, fill, logo)
                 bench_col.clear()
                 with bench_col:
                     for p in bench:
@@ -109,7 +119,7 @@ def build_lineups_ui(ctx: dict) -> dict:
                         ui.button('Tilbakestill', icon='restart_alt', on_click=reset) \
                             .props('flat dense').classes('mt-1')
                     with ui.column().classes('items-center'):
-                        field = bandy_field(height='75vh', overlay=overlay_now())
+                        field = bandy_field(height='75vh', overlay=overlay_now(), logo_href=logo_href)
                     # unused players and staff, to the right of the field
                     with ui.column().classes('gap-1 w-72 shrink-0'):
                         ui.label('Innbyttere').classes('text-xs text-grey-6')
@@ -150,6 +160,10 @@ def build_lineups_ui(ctx: dict) -> dict:
             if not lineup_export:
                 ui.notify('Ingen oppstillinger å lagre. Bruk «Hent spillere» først.', type='warning')
                 return False
+            # Read the live selection again at save time, even if the logo
+            # change callback has not completed its redraw yet.
+            for side, snapshot in lineup_export.items():
+                snapshot['logo'] = scoreboard_team_logo(side)
             path = resolve_path(path_text)
             error = write_lineups_file(path, players_match_id.value or '')
             if error:

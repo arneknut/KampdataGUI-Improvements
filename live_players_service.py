@@ -124,7 +124,8 @@ class LiveRoster:
             "personId": person.get("Id", existing.get("personId")),
             "firstName": first, "lastName": last,
             "fullName": f"{first} {last}".strip() or existing.get("fullName", ""),
-            "position": position,
+#            "position": position,
+            "position": None if role == "Coaches" else existing.get("position"),
             "captain": bool(person.get("IsCaptain", existing.get("captain", False))),
             "played": bool(played),
         }

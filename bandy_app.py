@@ -6,6 +6,7 @@ Run:
     python BandyTools.py
 """
 import asyncio
+import base64
 import contextvars
 import json
 import os
@@ -3044,8 +3045,46 @@ FIELD_W, FIELD_H = 1370, 870
 FIELD_CY = FIELD_H / 2
 
 
+def lineup_logo_href(logo: str) -> str:
+    """Convert a scoreboard logo path into a browser-readable preview image.
+
+    SPX uses paths relative to its template directory. NiceGUI runs separately,
+    so embed the selected local image from Logomappe. HTTP(S) logos can be used
+    directly. Missing files and paths outside the configured folder are ignored.
+    """
+    value = _s(logo)
+    if not value:
+        return ''
+    try:
+        if urllib.parse.urlsplit(value).scheme.lower() in ('http', 'https'):
+            return value
+        folder = logo_dir().resolve()
+        path = (folder / value).resolve()
+        mime = {
+            '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+            '.gif': 'image/gif', '.svg': 'image/svg+xml', '.webp': 'image/webp',
+        }.get(path.suffix.lower())
+        if not path.is_relative_to(folder) or not mime or not path.is_file():
+            return ''
+        return f'data:{mime};base64,' + base64.b64encode(path.read_bytes()).decode('ascii')
+    except (OSError, ValueError, RuntimeError):
+        return ''
+
+
+def lineup_logo_svg(href: str) -> str:
+    """Centered, aspect-ratio-preserving watermark in portrait field coordinates."""
+    from html import escape
+    if not href:
+        return ''
+    size = FIELD_H * 0.60
+    return (f'<image class="lineup-field-logo" href="{escape(href, quote=True)}" '
+            f'x="{(FIELD_H - size) / 2:g}" y="{(FIELD_W - size) / 2:g}" '
+            f'width="{size:g}" height="{size:g}" opacity="0.15" '
+            'preserveAspectRatio="xMidYMid meet" pointer-events="none"/>')
+
+
 def bandy_field_svg(color: str = '#d6001c', stroke: int = 5, height: str = '80vh',
-                    overlay: str = '') -> str:
+                    overlay: str = '', logo_href: str = '') -> str:
     """Return an inline SVG of a bandy field, drawn vertically (goals top/bottom)."""
     R_AREA = 252          # penalty-area arc radius
     R_CIRCLE = 75         # centre circle + the four corner-ish circles
@@ -3099,6 +3138,7 @@ def bandy_field_svg(color: str = '#d6001c', stroke: int = 5, height: str = '80vh
     return f'''
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -40 {FIELD_H+40} {FIELD_W+80}"
      style="height:{height}; width:auto; background:white">
+  {lineup_logo_svg(logo_href)}
   <g transform="translate({FIELD_H},0) rotate(90)" fill="none" stroke="{color}"
      stroke-width="{stroke}" stroke-linecap="round">
     {body}
@@ -3289,7 +3329,7 @@ def lineup_prepare(side: str, team: dict | None) -> tuple[dict[str, dict], list[
     return by_num, state, fmt, staff, assumed
 
 
-def lineup_snapshot(side: str, team: dict | None, fallback: str, fill: str) -> dict:
+def lineup_snapshot(side: str, team: dict | None, fallback: str, fill: str, logo: str = '') -> dict:
     """What is saved to lagoppstillinger.json for one team."""
     team_d = team if isinstance(team, dict) else {}
     by_num, state, fmt, staff, _assumed = lineup_prepare(side, team_d)
@@ -3297,6 +3337,7 @@ def lineup_snapshot(side: str, team: dict | None, fallback: str, fill: str) -> d
     return {
         'team': team_d.get('team') or fallback,
         'color': fill,
+        'logo': logo or '',     # same SPX-relative path (or URL) as the scoreboard
         'formation': fmt,
         'players': [
             {'slot': label,
@@ -3336,15 +3377,18 @@ def lineups_load(players_file: str | None = None) -> tuple[dict | None, str | No
 
 
 def lineups_snapshots(players_file: str | None = None) -> tuple[dict | None, str | None]:
-    """Both teams as they would be saved now, using the team colours of the scoreboard."""
+    """Both teams as they would be saved now, using the scoreboard colours and logos."""
     data, error = lineups_load(players_file)
     if error or data is None:
         return None, error or 'No players found.'
-    colors = sb_all_fields()
-    for side, key, fallback, color_key in (('home', 'homeTeam', 'Hjemmelag', 'f7'),
-                                           ('away', 'awayTeam', 'Bortelag', 'f8')):
-        LINEUPS['export'][side] = lineup_snapshot(side, data.get(key), fallback,
-                                                  colors.get(color_key) or SB_DEFAULT_COLORS[side])
+    scoreboard = sb_config_fields()
+    for side, key, fallback in (('home', 'homeTeam', 'Hjemmelag'),
+                                ('away', 'awayTeam', 'Bortelag')):
+        fields = SB_TEAMS[side]
+        LINEUPS['export'][side] = lineup_snapshot(
+            side, data.get(key), fallback,
+            scoreboard.get(fields['color']) or SB_DEFAULT_COLORS[side],
+            scoreboard.get(fields['logo']) or '')
     return {'home': LINEUPS['export']['home'], 'away': LINEUPS['export']['away']}, None
 
 
@@ -3838,6 +3882,7 @@ def index() -> None:
             logo_opts.update(list_logo_files())
             for sel in logo_selects:
                 sel.set_options(logo_options_with(sel.value), value=sel.value)
+            lineups_refresh_ui()  # reload the image from the configured logo folder
             ui.notify(f'Logofiler oppdatert ({len(logo_opts)} filer)', type='info')
 
         def logo_refresh_button() -> ui.button:
@@ -4405,6 +4450,7 @@ def index() -> None:
         # were last given (to begin with the ones the app starts with)
         sb_name_inputs: dict[str, ui.input] = {}
         sb_color_inputs: dict[str, ui.color_input] = {}   # team colours on the Scoreboard tab
+        sb_logo_inputs: dict[str, ui.select] = {}        # team logos on the Scoreboard tab
         sb_synced_names = {side: str(config_data[f'{side.upper()}_TEAM_NAME'] or '').strip()
                            for side in ('home', 'away')}
 
@@ -4855,6 +4901,7 @@ def index() -> None:
             'lineups': lineups,
             'config_data': config_data,
             'sb_color_inputs': sb_color_inputs,
+            'sb_logo_inputs': sb_logo_inputs,
             'players_output': players_output,
             'players_match_id': players_match_id,
             'graphic_switch': graphic_switch,

@@ -23,6 +23,7 @@ def build_scoreboard_ui(ctx: dict) -> None:
     # Pass the original objects through so API hooks and the other tabs share them.
     sb_name_inputs = ctx['sb_name_inputs']
     sb_color_inputs = ctx['sb_color_inputs']
+    sb_logo_inputs = ctx['sb_logo_inputs']
     logo_selects = ctx['logo_selects']
     logo_options_with = ctx['logo_options_with']
     logo_refresh_button = ctx['logo_refresh_button']
@@ -96,9 +97,11 @@ def build_scoreboard_ui(ctx: dict) -> None:
                         .props('outlined dense clearable').classes('flex-1 min-w-0')
                     logo_refresh_button()      # rescan the logo folder (updates every logo list)
                 logo_selects.append(logo)
+                sb_logo_inputs[side] = logo
 
                 async def on_logo_change() -> None:
                     sb_save('LOGO', logo.value)
+                    lineups_list.refresh()     # use the newly selected logo in the lineup
                     await sb_push(f_logo)
                 logo.on_value_change(on_logo_change)
                 sb_getters[f_logo] = lambda: logo.value or ''
