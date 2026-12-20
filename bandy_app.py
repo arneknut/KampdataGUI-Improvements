@@ -84,6 +84,11 @@ def _s(value) -> str:
     """Convert an optional value to a trimmed string."""
     return str(value if value is not None else '').strip()
 
+def _file(config: dict, name: str, override: str | None) -> str:
+    """Get an explicit file path or use the configured save directory."""
+    return _s(override) or str(Path(config['SAVE_DIR']) / name)
+
+
 # Optional API protection. Leave BANDYTOOLS_API_TOKEN unset to preserve the
 # existing trusted-LAN behaviour. When set, every /api request must provide
 # X-API-Key or Authorization: Bearer <token>.

@@ -1,7 +1,10 @@
 from __future__ import annotations
-from typing import Literal
-from bandy_app import *  # noqa: F401,F403 - endpoint handlers use the established app interface
-from api_common import api_route, api_response, Action, Team, _command, _file, _first_incident
+from fastapi.responses import JSONResponse
+from bandy_app import (
+    FORMATIONS, LINEUPS, LINEUP_SLOTS, _s, app, invalid, lineup_prepare,
+    lineups_load, lineups_refresh_ui, lineups_save, lineups_snapshots,
+)
+from api_common import api_route, api_response, Team
 
 @api_route('/api')
 async def api_index():

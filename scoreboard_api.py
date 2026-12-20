@@ -1,7 +1,16 @@
 from __future__ import annotations
 from typing import Literal
-from bandy_app import *  # noqa: F401,F403 - endpoint handlers use the established app interface
-from api_common import api_route, api_response, Action, Team, _command, _file, _first_incident
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from bandy_app import (
+    ON_AIR_OWNER, SB_DOWN, SB_PEN_START, SB_PERIOD_PRESETS, SB_STATE, SB_STEPS,
+    SB_SUSPENSION_CLOCK, SB_TEAMS, SB_UP, SUSP_TYPES, _s, api_config,
+    corners_lower_third_lines, invalid, parse_susp_time, sb_add_suspension,
+    sb_all_fields, sb_apply, sb_mirror_ui, sb_normalize, sb_pause_suspensions,
+    sb_remove_suspension, sb_set_suspension_time, sb_step, sb_susp_left,
+    sb_susp_paused, sb_suspensions, send_scorebug, show_lower_third,
+)
+from api_common import api_route, api_response, Action, Team
 
 async def _scoreboard_change(changes: dict[str, str]) -> JSONResponse:
     """Validate (field or state key -> value) and apply; 400 with the reason if a value is bad."""

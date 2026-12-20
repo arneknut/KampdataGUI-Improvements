@@ -1,8 +1,7 @@
 from __future__ import annotations
 from typing import Literal
-from pathlib import Path
 from fastapi.responses import JSONResponse
-from bandy_app import app, _s, load_incidents, resolve_path, first_playable
+from bandy_app import app, _s, _file, load_incidents, resolve_path, first_playable
 
 def api_response(result: dict) -> JSONResponse:
     if result.get('ok'): status = 200
@@ -18,9 +17,6 @@ Team = Literal['home', 'away']
 
 def _command(action: str) -> str:
     return 'play' if action == 'show' else 'stop'
-
-def _file(config: dict, name: str, override: str | None) -> str:
-    return _s(override) or str(Path(config['SAVE_DIR']) / name)
 
 def _first_incident(path: str, match_info: bool = False) -> str:
     options, _ = load_incidents(resolve_path(path))

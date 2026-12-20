@@ -1,7 +1,12 @@
 from __future__ import annotations
 from typing import Literal
-from bandy_app import *  # noqa: F401,F403 - endpoint handlers use the established app interface
-from api_common import api_route, api_response, Action, Team, _command, _file, _first_incident, _saved
+from bandy_app import (
+    AUTO_SWITCHES, CACHES, NUM_MATCHES, STATUS_HOOKS, STATUS_STATE, _s, api_config,
+    auto_fetch_state, cache_settings, cache_status, invalid, is_on_air,
+    show_status_screen, start_cache_page, start_weather_auto, status_screen_fields,
+    stop_cache_page, stop_weather_auto,
+)
+from api_common import api_route, api_response, _saved
 
 async def _status_screen_update(text: str) -> None:
     """Set the status text (also in the open tab) and update the screen if it is on air."""
