@@ -18,9 +18,10 @@ async def api_scoreboard_state():
     active penalties (utvisninger) with the seconds left."""
     return {'ok': True, 'fields': sb_all_fields(),
             'penalties': {'home': SB_STATE['pens_home'], 'away': SB_STATE['pens_away']},
+            'suspensions_paused': SB_SUSPENSION_CLOCK['paused'],
             'suspensions': {side: [{'id': s['id'], 'label': s['label'], 'kind': s['kind'],
                                     'seconds_left': sb_susp_left(s),     # None = match penalty
-                                    'match': s['ends'] is None} for s in sb_suspensions(side)]
+                                    'match': s['ends'] is None, 'paused': sb_susp_paused(s)} for s in sb_suspensions(side)]
                             for side in SB_TEAMS}}
 
 @api_route('/api/spx/scoreboard/{action}')
@@ -136,13 +137,19 @@ async def api_scoreboard_add_time(minutes: str = '', op: Literal['up', 'down'] |
     steps it by 0.5 minutes instead (down from 0.5 hides it)."""
     return await _scoreboard_change({'f6': sb_step('f6', op) if op else minutes})
 
+@api_route('/api/scoreboard/suspensions/{action}')
+async def api_scoreboard_suspensions_clock(action: Literal['pause', 'continue', 'resume']):
+    """Pause or continue both teams' active timed penalties, independently of the match clock."""
+    return api_response(await sb_pause_suspensions(action == 'pause'))
+
+
 @api_route('/api/scoreboard/suspension/{team}')
 async def api_scoreboard_suspension_add(team: Team, number: str = '', minutes: int = 0,
                                         kind: Literal['white', 'blue', 'red', ''] = '',
                                         type: Literal['5', '10', 'red-mild', 'red-grov', ''] = ''):
     """Add a penalty: ?number=7&type=5 | 10 | red-mild (red card, 10 min) | red-grov (red card,
     match penalty: "Match", stays until it is removed). Or ?number=7&minutes=N (kind = white /
-    blue / red; by default white for 5 minutes and blue for 10). It starts counting down at once."""
+    blue / red; by default white for 5 minutes and blue for 10). Starts paused if the penalty clock is paused."""
     if not number.strip():
         return api_response(invalid('Give ?number=N (the shirt number).'))
     if type:

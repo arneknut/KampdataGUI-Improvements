@@ -42,6 +42,13 @@ class MatchProcessor:
         self._added_time_periods: set[str] = set()
         self._added_time_events: dict[Any, tuple[str | None, float]] = {}
         self.added_time_updated = False
+        # (event identity, new raw seconds, first event in current period)
+        # Only the session's live drain exposes these changes to penalty clocks.
+        self.added_time_change: tuple[object, float, bool] | None = None
+        self.penalty_period_pause: bool | None = None
+        # Remember the period that actually ended. A feed can announce the
+        # next period with Timer Update(s), then Start, without Period start.
+        self._penalty_ended_period: str | None = None
 
     @staticmethod
     def _key(value: Any) -> str | None:
@@ -87,6 +94,7 @@ class MatchProcessor:
             self.events.clear()
             self.event_order.clear()
             self.deleted_events.clear()
+            self._penalty_ended_period = None
 
     def _handle_team_update(self, message: dict[str, Any]) -> None:
         team = message.get("Team")
@@ -145,8 +153,10 @@ class MatchProcessor:
             self._added_time_period = None
             self.added_time_updated = True
         elif event_type == "Delete":
-            previous = self._added_time_events.pop(
-                self._key(message.get("DeletedEventClientId")), None)
+            deleted_id = self._key(message.get("DeletedEventClientId"))
+            previous = self._added_time_events.pop(deleted_id, None)
+            if previous is not None:
+                self.added_time_change = (deleted_id, 0, False)
             self.added_time_updated = (
                 previous is not None and previous[0] == self._added_time_period)
         elif event_type in ("Timer", "AddedTime"):
@@ -188,7 +198,10 @@ class MatchProcessor:
                 entry = (period, seconds)
                 if previous != entry:
                     # Unidentified events cannot be deduplicated, but still count.
-                    self._added_time_events[event_id if event_id is not None else object()] = entry
+                    key = event_id if event_id is not None else object()
+                    self._added_time_events[key] = entry
+                    self.added_time_change = (key, seconds, previous is None and
+                                              period == self._added_time_period)
                     if period == self._added_time_period or (
                             previous is not None and previous[0] == self._added_time_period):
                         self.added_time_updated = True
@@ -206,7 +219,38 @@ class MatchProcessor:
         event_type = message.get("MatchEventType")
         self.last_message_type = event_type
         self.added_time_updated = False
+        self.added_time_change = None
+        self.penalty_period_pause = None
         self._update_added_time(message)
+        if event_type == "Timer":
+            kind = message.get("TypeName")
+            timer_id = self._key(message.get("ClientId")) or self._key(message.get("Id"))
+            previous = self.events.get(timer_id)
+            period = self._key(message.get("Period"))
+            # Same-ID retransmissions or known earlier-period markers must
+            # not override a manual change made since the real transition.
+            if (timer_id not in self.deleted_events and
+                    (previous is None or previous.get("TypeName") != kind) and
+                    (period is None or period == self._added_time_period)):
+                effective_period = period or self._added_time_period
+                if kind == "Period end":
+                    self.penalty_period_pause = True
+                    self._penalty_ended_period = effective_period
+                elif kind == "Match end":
+                    self.penalty_period_pause = True
+                    self._penalty_ended_period = None
+                elif kind in ("Match start", "Period start"):
+                    self.penalty_period_pause = False
+                    self._penalty_ended_period = None
+                elif (kind == "Start" and self._penalty_ended_period is not None
+                      and effective_period is not None
+                      and effective_period != self._penalty_ended_period):
+                    # A Start in a different period is the real restart even
+                    # if Period start is missing. Update alone never resumes;
+                    # ordinary stops/starts within the same period must not
+                    # undo an operator's manual pause.
+                    self.penalty_period_pause = False
+                    self._penalty_ended_period = None
         if event_type in ROSTER_EVENT_TYPES:
             self.roster.apply(message)
 

@@ -26,11 +26,18 @@ def event_id(event: dict) -> str:
 
 def event_time(event: dict) -> str | None:
     # Time is the authoritative seconds value, possibly relative to the period.
-    # Do not add a period offset or wrap minutes at 60.
+    # Normalize second-half resets without offsetting an already cumulative
+    # clock. Minutes must not wrap at 60.
     seconds = event.get("Time")
     if isinstance(seconds, str) and seconds.strip().isascii() and seconds.strip().isdecimal():
         seconds = int(seconds.strip())
     if isinstance(seconds, int) and not isinstance(seconds, bool) and seconds >= 0:
+        period = event.get("Period")
+        second_period = (str(period).strip() == "200124" or
+                         (period in (None, "") and
+                          str(event.get("PeriodName") or "").replace(" ", "").casefold() == "2.omgang"))
+        if second_period and seconds < 45 * 60:
+            seconds += 45 * 60
         minutes, remainder = divmod(seconds, 60)
         return f"{minutes:02d}:{remainder:02d}"
     # Older messages may not have a usable Time field.
@@ -131,15 +138,20 @@ def incident_document(snapshot: dict, match_id: str, n: int,
             label = "Straffeslag: Mål"
         if kind == "Goal":
             type_name = first_text(event, "GoalTypeName", "GoalTypeText", "TypeName").casefold()
-            if "own" in type_name or "selvmål" in type_name:
+            # NBF encodes own goals as GoalType 200474, often with Player=0
+            # and no textual type name. Team is already the credited side.
+            if str(event.get("GoalType")).strip() == "200474" or "own" in type_name or "selvmål" in type_name:
                 label = "Selvmål"
             elif "penalty" in type_name or "straffe" in type_name or signature(event) in shot_signatures:
                 label = "Straffeslag: Mål"
         goal = kind == "Goal" or label == "Straffeslag: Mål"
         if goal:
             score[team] += 1
-            subs = [sub(event, "Player", "Målscorer", team),
-                    sub(event, "Assist", "Assist", team)]
+            # An own goal has no scorer/assist on the credited side. In
+            # particular Player=0 must not become "Unknown player (0)".
+            if label != "Selvmål":
+                subs = [sub(event, "Player", "Målscorer", team),
+                        sub(event, "Assist", "Assist", team)]
         elif kind == "Corner":
             corners[team] += 1
         elif kind == "Penalty":
@@ -212,6 +224,8 @@ class LiveMatchSession:
         self.ready = False
         self.baseline_snapshot = None
         self.added_time_updated = False
+        self.added_time_changes = []
+        self.penalty_period_actions = []
         self.status = "Kobler til PubNub …"
         self.error = None
         self._thread = None
@@ -296,6 +310,8 @@ class LiveMatchSession:
         baseline = False
         live = []
         self.added_time_updated = False
+        self.added_time_changes = []
+        self.penalty_period_actions = []
         if self.cancelled.is_set():
             return baseline, live
         while True:
@@ -312,6 +328,8 @@ class LiveMatchSession:
             elif kind == "message" and self._apply(*payload):
                 live.append(payload[1])
                 self.added_time_updated |= self.processor.added_time_updated
+                self.added_time_changes.append(self.processor.added_time_change)
+                self.penalty_period_actions.append(self.processor.penalty_period_pause)
             elif kind == "status":
                 self.status = payload
                 if any(name in payload for name in ("PNAccessDeniedCategory", "PNBadRequestCategory",

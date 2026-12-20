@@ -176,7 +176,7 @@ def build_scoreboard_ui(ctx: dict) -> None:
                         susp_number.set_value('')
                     susp_number.on('keydown.enter', add_susp)
                     ui.button(icon='add', on_click=add_susp).props('round dense color=#285f6f') \
-                        .tooltip('Legg til utvisning (teller ned med en gang)')
+                        .tooltip('Legg til utvisning (starter pauset hvis utvisningene er pauset)')
 
                 susp_box = ui.column().classes('w-full gap-1')
                 susp_view: dict = {'ids': None, 'labels': {}}
@@ -240,6 +240,26 @@ def build_scoreboard_ui(ctx: dict) -> None:
             # Columns 1-2: the renderer frame above the two team cards (same width as both)
             with ui.column().classes('min-w-0 gap-4').style('flex: 2 1 0; max-width: 57rem;'):
                 live_preview()
+
+                # A separate clock control for both teams; the match clock's
+                # ordinary Start/Stop does not change the penalty clock.
+                with ui.row().classes('w-full justify-center items-center gap-2'):
+                    susp_clock_status = ui.label().classes('font-bold text-sm')
+                    pause_penalties = ui.button('Pause utvisninger', icon='pause',
+                                               on_click=lambda: sb_pause_suspensions(True)) \
+                        .props('dense no-caps color=#285f6f')
+                    resume_penalties = ui.button('Fortsett utvisninger', icon='play_arrow',
+                                                on_click=lambda: sb_pause_suspensions(False)) \
+                        .props('dense no-caps color=#285f6f')
+
+                def render_susp_clock(_=None) -> None:
+                    paused = SB_SUSPENSION_CLOCK['paused']
+                    susp_clock_status.set_text('Utvisninger: pauset' if paused else 'Utvisninger: kjører')
+                    pause_penalties.set_enabled(not paused)
+                    resume_penalties.set_enabled(paused)
+
+                SB_UI_SETTERS['susp_clock'] = render_susp_clock
+                render_susp_clock()
 
                 with ui.row().classes('w-full justify-center items-start no-wrap gap-4'):
                     team_card('home', 'Hjemmelag', config_data['HOME_TEAM_NAME'], '#005B99',

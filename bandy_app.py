@@ -45,7 +45,9 @@ from scoreboard_service import (
 )
 
 from penalty_service import (
-    SB_SUSPENSIONS, SUSP_TYPES, COUNTED_CARDS_FILE,
+    SB_SUSPENSIONS, SB_SUSPENSION_CLOCK, SB_SUSPENSION_ADDED_EVENTS, SUSP_TYPES, COUNTED_CARDS_FILE,
+    suspension_paused as _suspension_paused, set_suspensions_paused as _set_suspensions_paused,
+    apply_added_time as _apply_suspension_added_time,
     RED_CARD_MINUTES, active_suspensions as _active_suspensions,
     seconds_left as _suspension_seconds_left, suspension_text as _suspension_text,
     suspension_fields as _suspension_fields, parse_suspension_time as _parse_suspension_time,
@@ -1623,10 +1625,9 @@ def build_event_fields(item: dict, logo: str, home_name: str | None = None,
         f3, f4 = GOAL_ICON, ASSIST_ICON
     elif incident_type == "Selvmål":
         team_name = team_name_for(item, home_name, away_name)
-        f1 = f"Mål - {team_name} ({item.get('score')})"
-        f2 = "Selvmål" 
-        f3 = GOAL_ICON
-        f4 = ""
+        score = re.sub(r"\s*-\s*", " - ", str(item.get("score") or "")).strip()
+        f1 = f"Mål {team_name} - Selvmål ({score})"
+        f2, f3, f4 = "", GOAL_ICON, ""
     elif incident_type == "Lagadvarsel":
         team_name = team_name_for(item, home_name, away_name)
         f1 = f"Lagadvarsel - {team_name}"
@@ -2133,8 +2134,12 @@ def sb_susp_left(susp: dict) -> int | None:
     return _suspension_seconds_left(susp)
 
 
+def sb_susp_paused(susp: dict) -> bool:
+    return _suspension_paused(susp)
+
+
 def sb_susp_text(susp: dict) -> str:
-    return _suspension_text(susp)
+    return _suspension_text(susp) + (' (pause)' if sb_susp_paused(susp) else '')
 
 
 def sb_susp_fields() -> dict[str, str]:
@@ -2147,21 +2152,41 @@ def parse_susp_time(text) -> int:
 
 async def sb_send_suspensions() -> dict:
     """Send the penalties to the scoreboard and show them on the Scoreboard tab."""
-    sb_mirror_ui({'susp': ''})
+    sb_mirror_ui({'susp': '', 'susp_clock': ''})
     return await send_scorebug('update', sb_susp_fields(), quiet=True)
 
 
 async def sb_add_suspension(side: str, number, minutes: int | None, kind: str = '') -> dict:
     """Add a penalty and synchronize the scoreboard."""
-    susp_id = _add_suspension(SB_SUSPENSIONS, side, number, minutes, kind)
+    susp_id = _add_suspension(SB_SUSPENSIONS, side, number, minutes, kind,
+                              paused=SB_SUSPENSION_CLOCK['paused'])
     return {**await sb_send_suspensions(), 'id': susp_id}
 
 
 async def sb_set_suspension_time(susp_id: str, seconds: int) -> dict:
-    """Set the time left of a penalty; it counts down from there at once. 0 removes it."""
+    """Set the time left, preserving its paused/running state. 0 removes it."""
     if not _set_suspension_seconds(SB_SUSPENSIONS, susp_id, seconds):
         return invalid('Utvisningen er ikke aktiv lenger.')
     return await sb_send_suspensions()
+
+
+async def sb_pause_suspensions(paused: bool, *, automatic: bool = False) -> dict:
+    """Pause/continue both teams' timed penalties, including new ones while paused."""
+    SB_SUSPENSION_CLOCK['paused'] = paused
+    changed = _set_suspensions_paused(SB_SUSPENSIONS, paused)
+    if automatic and not changed:
+        # Keep the controls in sync even when there are no timed penalties.
+        sb_mirror_ui({'susp_clock': ''})
+        return {'ok': True}
+    return await sb_send_suspensions()
+
+
+async def sb_apply_added_time_to_suspensions(match_id: str, change: tuple) -> None:
+    """Extend the same live penalties once per AddedTime event, using raw seconds."""
+    event_id, seconds, new_current = change
+    if _apply_suspension_added_time(SB_SUSPENSIONS, SB_SUSPENSION_ADDED_EVENTS,
+                                    (match_id, event_id), seconds, new_current):
+        await sb_send_suspensions()
 
 
 async def sb_remove_suspension(susp_id: str | None = None, side: str | None = None) -> dict:
@@ -4149,6 +4174,8 @@ def index() -> None:
                 return
             snapshot = session.processor.snapshot()
             added_time_updated = session.added_time_updated
+            added_time_changes = list(session.added_time_changes)
+            penalty_period_actions = list(session.penalty_period_actions)
             # The roster file is shared by Spillere/Dommere, Lagoppstillinger and
             # SPX. Only the main match can update it. History is also a valid
             # roster source, even when it contains no goals or other incidents.
@@ -4240,17 +4267,24 @@ def index() -> None:
             # Follow clock and added-time updates only for live main-match messages,
             # not for history replay or any of Kamp 1-6.
             if n == 0:
-                for message in messages:
+                for message, change, period_pause in zip(messages, added_time_changes, penalty_period_actions):
                     if live_sessions.get(n) is not session:
                         break
                     if message.get('MatchEventType') == 'Timer':
+                        kind = message.get('TypeName')
+                        if period_pause is not None:
+                            await sb_pause_suspensions(period_pause, automatic=True)
+                            if live_sessions.get(n) is not session:
+                                break
                         command = {'Match start': 'start', 'Period start': 'start',
                                    'Start': 'start', 'Stop': 'pause',
-                                   'Period end': 'pause', 'Match end': 'pause'}.get(message.get('TypeName'))
+                                   'Period end': 'pause', 'Match end': 'pause'}.get(kind)
                         if command:
                             result = await send_scorebug('update', {'f15': command}, quiet=True)
                             if result.get('ok'):
                                 sb_mirror_ui({'clock': 'kjører' if command == 'start' else 'pauset'})
+                    if change is not None and live_sessions.get(n) is session:
+                        await sb_apply_added_time_to_suspensions(session.match_id, change)
                 # Coalesce a batch of AddedTime events into one scoreboard
                 # update, rounding only the total raw seconds for this period.
                 if messages and added_time_updated and live_sessions.get(n) is session:
