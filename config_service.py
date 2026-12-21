@@ -117,16 +117,26 @@ def update_config_file(path: Path, defaults: dict, legacy_keys, updates: dict, l
 
 
 def switch_numbers(values: dict, key: str) -> set[int]:
-    return {int(value) for value in (values.get(key) or []) if str(value).isdigit()}
+    stored = values.get(key)
+    if not isinstance(stored, (list, tuple, set)):
+        return set()
+    return {int(value) for value in stored if str(value).isascii() and str(value).isdecimal()}
 
 
 def remember_switch(path: Path, key: str, number: int, on: bool,
                     defaults: dict, legacy_keys, lock) -> str | None:
-    try:
-        with open(path, 'r', encoding='utf-8') as stream:
-            current = json.load(stream).get(key, [])
-    except (OSError, json.JSONDecodeError):
-        current = []
-    numbers = switch_numbers({key: current}, key)
-    numbers = numbers | {number} if on else numbers - {number}
-    return update_config_file(path, defaults, legacy_keys, {key: sorted(numbers)}, lock)
+    # Keep both the read and the merged write inside the shared RLock so
+    # concurrent settings/switch changes cannot overwrite each other.
+    with lock:
+        try:
+            with open(path, 'r', encoding='utf-8') as stream:
+                current = json.load(stream).get(key, [])
+        except FileNotFoundError:
+            current = defaults.get(key, [])
+        except (OSError, json.JSONDecodeError) as exc:
+            return str(exc)
+        numbers = switch_numbers({key: current}, key)
+        updated = sorted(numbers | {number} if on else numbers - {number})
+        if current == updated:
+            return None  # restore/stop of an already saved state needs no write
+        return update_config_file(path, defaults, legacy_keys, {key: updated}, lock)

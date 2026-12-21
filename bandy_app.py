@@ -311,7 +311,8 @@ DEFAULT_CONFIG = {
     'PLAYOUT_INTERVAL': '20',     # seconds between two playouts of the playlist (Innstillinger)
     'PLAYOUT_ENABLED': False,     # the playlist ("Spilleliste") is on when the app is opened
     'CACHES_ENABLED': [],         # numbers (0 = Dagens kamp, 1..N = Kamp N) whose Cache switch is on; restarted at startup
-    'AUTO_FETCH_ENABLED': [],     # numbers whose "Hent automatisk" switch is on; restored when the page opens
+    'AUTO_FETCH_ENABLED': [],    # legacy HTML auto-fetch switch settings (not restored)
+    'PUBNUB_ENABLED': [],        # slots whose PubNub switch is on; restored when the GUI opens
     'LOGO_FILE': '',
     'LOGO_DIR': DEFAULT_LOGO_DIR,     # the folder the logo dropdowns list (see DEFAULT_LOGO_DIR)
     # Sound of the "Vis kamphendelse" lower third of kamp 1..N: an mp3/wav path as seen from
@@ -439,11 +440,12 @@ def update_config_file(updates: dict) -> str | None:
                                       updates, _CONFIG_LOCK)
 
 
-def remember_switch(key: str, n: int, on: bool) -> None:
+def remember_switch(key: str, n: int, on: bool) -> str | None:
     error = _config_remember_switch(CONFIG_PATH, key, n, on, DEFAULT_CONFIG,
                                     LEGACY_TOURNAMENT_KEYS, _CONFIG_LOCK)
     if error:
         print(f'[config] Could not save {key}: {error}', flush=True)
+    return error
 
 
 def switch_numbers(values: dict, key: str) -> set[int]:
@@ -4081,7 +4083,14 @@ def index() -> None:
             return (match_pickers[n], match_output[n], home_team[n], away_team[n],
                     match_score[n], match_incident[n], match_log[n])
 
-        def stop_live(n: int, *, update_ui=True) -> None:
+        def remember_live_switch(n: int, on: bool) -> None:
+            # Save immediately, independently of Lagre innstillinger. A save
+            # error must not interrupt the operator's live feed.
+            error = remember_switch('PUBNUB_ENABLED', n, on)
+            if error:
+                notify(f'Kunne ikke lagre PubNub-bryteren: {error}', type='warning')
+
+        def stop_live(n: int, *, update_ui=True, remember=True) -> None:
             session = live_sessions.pop(n, None)
             if session:
                 session.stop()
@@ -4089,6 +4098,11 @@ def index() -> None:
                     LIVE_MATCH_SESSIONS.pop(n, None)
             live_pending.pop(n, None)
             live_targets.pop(n, None)
+            # Do not erase another browser's saved state when it owns this
+            # slot. Normal operator/validation stops are remembered; releasing
+            # a page or shutting down is not an operator stop.
+            if remember and n not in LIVE_MATCH_SESSIONS:
+                remember_live_switch(n, False)
             if update_ui:
                 playout_queue[:] = [e for e in playout_queue if e['n'] != n]
                 update_playout_label()
@@ -4098,7 +4112,7 @@ def index() -> None:
 
         def cleanup_live() -> None:
             for n in list(live_sessions):
-                stop_live(n, update_ui=False)
+                stop_live(n, update_ui=False, remember=False)
             for n, switch in live_switches.items():
                 if AUTO_SWITCHES.get(n) is switch:
                     AUTO_SWITCHES.pop(n, None)
@@ -4151,6 +4165,7 @@ def index() -> None:
                     live_documents.pop(n, None)
                     playout_queue[:] = [entry for entry in playout_queue if entry['n'] != n]
                     session.start()
+                    remember_live_switch(n, True)
                     status.set_text('Kobler til PubNub …')
                 except Exception as exc:
                     stop_live(n)
@@ -4159,6 +4174,17 @@ def index() -> None:
 
             switch.on_value_change(on_switch)
             return status
+
+        def restore_live_switches() -> None:
+            # Run only once all widgets (including the roster output) exist.
+            # Reuse the normal switch callback, validation and history baseline.
+            # Read the current saved config rather than an older page snapshot.
+            enabled = switch_numbers(api_config(), 'PUBNUB_ENABLED')
+            for n in sorted(enabled.intersection(live_switches)):
+                if n in LIVE_MATCH_SESSIONS:
+                    # This page must not take control from an already open page.
+                    continue
+                live_switches[n].value = True
 
         def live_event_number(n: int, event_id: str) -> str | None:
             document = live_documents.get(n) or {}
@@ -5448,6 +5474,12 @@ def index() -> None:
                 ui.separator()
                 ui.label('Verdiene over brukes når «Cache» slås på (slå av og på igjen etter en endring). '
                          'Alle cache-prosessene stoppes når appen avsluttes.').classes('text-caption')
+
+        # The switch callbacks need the complete page, e.g. players_output,
+        # match pickers, incident files and scoreboard controls. Do not restore
+        # from the legacy AUTO_FETCH_ENABLED list or during widget construction.
+        restore_live_switches()
+
 
 def restart_application(dialog=None) -> None:
     """Restart the app: touching this file makes NiceGUI's auto-reload (ui.run(reload=True))
