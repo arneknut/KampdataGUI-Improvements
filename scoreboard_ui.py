@@ -274,12 +274,11 @@ def build_scoreboard_ui(ctx: dict) -> None:
                 sb_live = ui.switch('Live (send endringer med en gang)', value=True)
 
                 async def sb_show() -> None:
-                    await send_scorebug('play', {**sb_values(*sb_getters), 'f15': ''},
-                                        'Scoreboard vist.')
+                    await sb_set_visibility('show', sb_values(*sb_getters))
 
                 async def sb_hide() -> None:
                     # hiding does not touch the clock: it keeps running behind the scenes
-                    await send_scorebug('stop', {}, 'Scoreboard skjult.')
+                    await sb_set_visibility('hide')
 
                 async def sb_send_all() -> None:
                     await send_scorebug('update', sb_values(*sb_getters), 'Scoreboard oppdatert.')

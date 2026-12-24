@@ -22,6 +22,7 @@ import threading
 import time
 import tempfile
 from collections import deque
+from contextlib import nullcontext
 import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -166,6 +167,10 @@ STOP_ALL_LAYERS_URL = f"{SPX_BASE_URL}/api/v1/rundown/stopAllLayers"
 # layer -> (owner, time.monotonic() when it goes off by itself, or None). The owner is the
 # rundown item, or what ON_AIR_OWNER says when several switches share one item.
 ON_AIR: dict[str, tuple[str, float | None]] = {}
+# Serialize scoreboard visibility commands (including clear-all) across UI and API.
+SB_VISIBILITY_LOCK = asyncio.Lock()
+# Serialize shared layer commands, including automatic score refreshes.
+MATCH_GRAPHICS_LOCK = asyncio.Lock()
 ON_AIR_OWNER: contextvars.ContextVar[str | None] = contextvars.ContextVar('on_air_owner',
                                                                          default=None)
 # The scorebug clock as the app knows it (a copy of what the scorebug does): the last clock command
@@ -206,20 +211,21 @@ def _stop_all_layers() -> int:
 
 async def clear_all_layers() -> dict:
     """'Fjern alle grafikker': stops all layers on SPX."""
-    try:
-        await asyncio.to_thread(_stop_all_layers)   # urllib blocks, so keep it off the event loop
-    except urllib.error.HTTPError as exc:
-        message = f'SPX svarte med feil: HTTP {exc.code}'
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        message = f'Kunne ikke nå SPX på {STOP_ALL_LAYERS_URL}: {exc}'
-    else:
-        ON_AIR.clear()
-        sb_clock_reset()
-        message = 'Alle lag stoppet i SPX.'
-        notify(message, type='positive')
-        return {'ok': True, 'message': message}
-    notify(message, type='negative')
-    return {'ok': False, 'kind': 'failed', 'message': message}
+    async with SB_VISIBILITY_LOCK, MATCH_GRAPHICS_LOCK:
+        try:
+            await asyncio.to_thread(_stop_all_layers)   # urllib blocks, so keep it off the event loop
+        except urllib.error.HTTPError as exc:
+            message = f'SPX svarte med feil: HTTP {exc.code}'
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            message = f'Kunne ikke nå SPX på {STOP_ALL_LAYERS_URL}: {exc}'
+        else:
+            ON_AIR.clear()
+            sb_clock_reset()
+            message = 'Alle lag stoppet i SPX.'
+            notify(message, type='positive')
+            return {'ok': True, 'message': message}
+        notify(message, type='negative')
+        return {'ok': False, 'kind': 'failed', 'message': message}
 
 
 PLAYERS_JSON_FIELD = "Data/spillere.json"   # path the template loads, relative to SPX
@@ -227,6 +233,7 @@ LINEUPS_JSON_FIELD = "Data/lagoppstillinger.json"   # saved line-ups, for the li
 STATUS_TEMPLATE = "/NBF/status_screen.html"        # names, logos, score, corners and the goals
 STATUS_EVENTS_FIELD = "Data/kamphendelser.json"            # the goals of Dagens kamp, read by the template
 PLAYERS_LAYER = '5'
+TODAYS_MATCHES_LAYER = PLAYERS_LAYER
 
 LAST_MATCHES_LAYER = '5'
 
@@ -1795,31 +1802,37 @@ def _post_to_spx(itemid: str, project: str, rundown: str,
 async def send_to_spx(itemid: str, project: str, rundown: str, 
                       template: str, fields: dict[str, str], success_message: str,
                       command: str = "play", out: str = DEFAULT_OUT,
-                      layer: str | None = None, quiet: bool = False) -> dict:
+                      layer: str | None = None, quiet: bool = False,
+                      *, require_owner: str | None = None) -> dict:
     """Post to SPX without blocking, tell the user how it went and return {'ok', 'message'}."""
-    try:
-        # urllib blocks, so keep it off the event loop
-        await asyncio.to_thread(_post_to_spx, itemid, project, rundown, template, fields, command, out, layer)
-    except urllib.error.HTTPError as exc:
-        message = f'SPX svarte med feil: HTTP {exc.code}'
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        message = f'Kunne ikke nå SPX på {SPX_URL}: {exc}'
-    else:
-        on_air_record(layer or WEBPLAYOUT, ON_AIR_OWNER.get() or itemid,
-                      normalize_command(command), normalize_out(out))
-        if not quiet:
-            notify(success_message, type='positive')
-        return {'ok': True, 'message': success_message}
-    notify(message, type='negative')
-    return {'ok': False, 'kind': 'failed', 'message': message}
+    async with (MATCH_GRAPHICS_LOCK if (layer or WEBPLAYOUT) == PLAYERS_LAYER else nullcontext()):
+        # A queued refresh must not replace a graphic shown while it was waiting.
+        if require_owner is not None and not is_on_air(require_owner):
+            return {'ok': True, 'skipped': True, 'message': 'Grafikken er ikke på lufta.'}
+        try:
+            # urllib blocks, so keep it off the event loop
+            await asyncio.to_thread(_post_to_spx, itemid, project, rundown, template, fields, command, out, layer)
+        except urllib.error.HTTPError as exc:
+            message = f'SPX svarte med feil: HTTP {exc.code}'
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            message = f'Kunne ikke nå SPX på {SPX_URL}: {exc}'
+        else:
+            on_air_record(layer or WEBPLAYOUT, ON_AIR_OWNER.get() or itemid,
+                          normalize_command(command), normalize_out(out))
+            if not quiet:
+                notify(success_message, type='positive')
+            return {'ok': True, 'message': success_message}
+        notify(message, type='negative')
+        return {'ok': False, 'kind': 'failed', 'message': message}
 
 
 async def show_todays_matches(rows: list[tuple[str, str]], command: str = "play",
-                              quiet: bool = False) -> dict:
+                              quiet: bool = False, *, refresh_only: bool = False) -> dict:
     """Show the given (teams, score) rows in SPX. Rows with neither teams nor score are
     skipped, so the template only gets the matches that are filled in.
     Row n goes into fields f(2n-1) (teams) and f(2n) (score); f0 is the header.
-    command='update' changes the fields of the graphic that is on air (new scores)."""
+    command='update' changes the fields of the graphic that is on air (new scores).
+    refresh_only skips automatic replays if another graphic has taken the shared layer."""
     match_rows = []
     for teams, score in rows:
         teams = (teams or '').strip()
@@ -1838,13 +1851,15 @@ async def show_todays_matches(rows: list[tuple[str, str]], command: str = "play"
     message = (f'Dagens kamper oppdatert ({len(match_rows)} kamper).' if command == 'update'
                else f'Dagens kamper vist ({len(match_rows)} kamper).')
     return await send_to_spx("dagens-kamper", "SSKSTREAM", "SSKBANDY", "/NBF/dagens-kamper.html", fields,
-                      message, command, out="manual", quiet=quiet)
+                      message, command, out="manual", layer=TODAYS_MATCHES_LAYER, quiet=quiet,
+                      require_owner="dagens-kamper" if refresh_only else None)
 
 async def hide_todays_matches() -> dict:
     """'Skjul dagens kamper': stops the Dagens kamper graphic (same template and item as
     show_todays_matches)."""
     return await send_to_spx("dagens-kamper", "SSKSTREAM", "SSKBANDY", "/NBF/dagens-kamper.html",
-                             {"f0": "Dagens kamper"}, 'Dagens kamper skjult.', "stop")
+                             {"f0": "Dagens kamper"}, 'Dagens kamper skjult.', "stop",
+                             layer=TODAYS_MATCHES_LAYER)
 
 
 async def show_players(command: str = "play", out: str = DEFAULT_OUT) -> dict:
@@ -2080,6 +2095,31 @@ async def send_scorebug(command: str, fields: dict[str, str], success_message: s
         # Hiding the scorebug ('stop') does not stop its clock: only a clock command changes it
         sb_clock_apply(command, fields)
     return result
+
+
+def sb_playout_status() -> dict[str, bool]:
+    """Report the shared, last accepted visibility and match clock state."""
+    return {'on_air': is_on_air('kampur'),
+            'clock_running': SB_CLOCK['state'] == 'start'}
+
+
+async def sb_set_visibility(action: Literal['show', 'hide', 'toggle'],
+                            fields: dict[str, str] | None = None) -> dict:
+    """Use the same accepted SPX commands as the scoreboard switch.
+
+    Resolve toggle only after earlier visibility commands complete. Hiding
+    the graphic does not stop its match clock or alter its scoreboard data.
+    """
+    async with SB_VISIBILITY_LOCK:
+        if action == 'toggle':
+            action = 'hide' if is_on_air('kampur') else 'show'
+        if action == 'show':
+            result = await send_scorebug('play',
+                                         {**(sb_all_fields() if fields is None else fields), 'f15': ''},
+                                         'Scoreboard vist.')
+        else:
+            result = await send_scorebug('stop', {}, 'Scoreboard skjult.')
+        return {**result, **sb_playout_status()}
 
 
 # --- Scoreboard: state shared by the Scoreboard tab and the API ---------------------------
@@ -4048,7 +4088,8 @@ def index() -> None:
             async def send_later() -> None:
                 await asyncio.sleep(0.6)
                 if is_on_air('dagens-kamper'):
-                    await show_todays_matches(todays_matches_rows(), command='play', quiet=True)
+                    await show_todays_matches(todays_matches_rows(), command='play', quiet=True,
+                                              refresh_only=True)
 
             todays_matches_update['task'] = asyncio.create_task(send_later())
 

@@ -235,3 +235,60 @@ Step 18 – Players and referees UI
 Validation: python -m py_compile *.py bandytools_tests/*.py
 python -m unittest discover -s bandytools_tests -v
 The live NiceGUI/SPX page still requires startup testing in the target environment.
+
+
+Lineup field logo
+-----------------
+Lagoppstillinger uses the logo selected for each side on the Scoreboard tab.
+The logo is centered, at 15% opacity, behind the field lines and players;
+its aspect ratio is preserved in a square 60% of the playing-field width.
+Logo changes refresh the lineup preview, including clearing a logo. Local
+logos are loaded from Logomappe (LOGO_DIR); HTTP(S) logo URLs are supported.
+
+Each team snapshot in lagoppstillinger.json and /api/lineups now includes a
+"logo" property holding the scoreboard's SPX-relative path or URL. The
+updated NBF/lineup_on_field.html reads this property. Re-save the lineups
+after installing the update (playing via the UI saves them automatically).
+Old JSON files without a logo still render the lineups, without a watermark.
+
+
+Scoreboard visibility API
+-------------------------
+POST /api/spx/scoreboard/toggle toggles the tracked scoreboard visibility.
+GET /api/spx/scoreboard/status returns {"ok": true, "on_air": ...,
+"clock_running": ...}. Show/hide/toggle and clock commands also return
+both status fields.
+Both share the existing GUI "Vis scoreboard" state. Explicit show/hide
+and successful global clear also update it. All visibility commands are
+serialized; a failed SPX request leaves the last accepted state unchanged.
+clock_running is true only while the clock is running, false when paused
+or stopped. Hiding does not pause the match clock. Changes made directly in standalone
+SPX and renderer restarts are not independently detected; use show/hide
+to reconcile the tracked state. See API-documentation.md for Companion
+setup and API examples.
+
+
+Diverse graphics status API
+---------------------------
+GET /api/spx/diverse/status returns boolean flags lower_third_1..4 and
+image_1..4, plus weather. GET /api/spx/lower-third/status?n=1 and
+GET /api/spx/image/status?n=1 add the selected slot number and on_air.
+Lower-third, image and weather show/hide responses include the full status.
+The weather flag follows the displayed graphic, not auto weather data fetching.
+API and GUI share their
+existing tracking of the SPX layers; replacing a graphic, automatic outs,
+and a successful clear-all update the feedback. Commands made independently
+in SPX are not tracked. See API-documentation.md for Companion setup.
+
+
+Match graphics status API
+-------------------------
+GET /api/spx/match-graphics/status returns boolean flags players, referees,
+standings, points_league, penalty_league and todays_matches. Their show/hide
+responses include all six flags and on_air for the selected graphic. The
+six graphics share SPX layer 5, so only one can be on air at once.
+They use the same tracked owners as the GUI switches. Automatic Dagens
+kamper score refreshes cannot replace a different graphic on layer 5.
+Replacement by another graphic, supported timed outs and a successful
+global clear update the feedback. The state does not track commands
+made independently in SPX. Existing show/hide timing is unchanged. See API-documentation.md for the Companion configuration.

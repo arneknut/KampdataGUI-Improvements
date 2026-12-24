@@ -1,9 +1,9 @@
 # BandyTools API documentation
 
 **Application:** Bandy kampverktøy (KampdataGUI-Improvements)  
-**Revision:** PubNub / PlayersFix / ShootoutFix — 17 December 2026  
+**Revision:** Match graphics shared layer 5 — 22 December 2026  
 **Base URL:** `http://localhost:8080`  
-**Coverage:** 60 registered API paths (57 distinct handlers, including the API index and three backwards-compatible aliases).
+**Coverage:** 67 registered API paths (including the API index and backwards-compatible aliases).
 
 This reference is based on the application source, not a live SPX installation. It describes the BandyTools HTTP API, which controls the GUI's data, scoreboard and SPX graphics. It is not the external NBF or PubNub API.
 
@@ -283,17 +283,62 @@ The scoreboard state represents the values held by BandyTools, not an independen
 |---|---|---|
 | `/api/scoreboard` | None | Read template fields, shootout values and active suspensions. |
 | `/api/spx/scoreboard/{action}` | None | Show or hide scoreboard; `action` = `show` or `hide`. |
+| `/api/spx/scoreboard/toggle` | None | Toggle the scoreboard based on BandyTools’ tracked visibility; returns `on_air` and `clock_running`. |
+| `/api/spx/scoreboard/status` | None | Read the tracked scoreboard visibility and clock state; returns `on_air` and `clock_running` without sending a command to SPX. |
 | `/api/scoreboard/resend` | None | Send all current fields to SPX again. |
 | `/api/scoreboard/update` | See batch-update table below | Change several values at once. |
 | `/api/scoreboard/score/{team}/{op}` | `value` (required for set) | Set or increment/decrement goals. |
 | `/api/scoreboard/corners/{team}/{op}` | `value` (required for set) | Set or increment/decrement corners. |
 | `/api/scoreboard/corners-panel/{action}` | None | Show/hide the corners panel (`show` / `hide`). |
 | `/api/spx/scoreboard-corners/{team}` | `out` (default manual) | Show a corner lower third for `home` / `away`, or hide it with `hide`. Does not increment the count. |
-| `/api/scoreboard/clock/{command}` | None | `start`, `pause`, or `stop` (reset to clock seed). |
+| `/api/scoreboard/clock/{command}` | None | `start`, `pause`, or `stop` (reset to clock seed); returns `on_air` and `clock_running`. |
 | `/api/scoreboard/period/{preset}` | None | Select a period and clock seed; see presets. |
 | `/api/scoreboard/add-time` | `minutes` (default empty), `op` (optional up/down) | Set additional time or step by half a minute. |
 
 `team` for the score and corners endpoints is `home` or `away`. `op` is `up`, `down` or `set`; set requires an integer `value >= 0`. Increment/decrement changes the value by one and clamps at zero.
+
+### Scoreboard visibility and Companion
+
+Use POST to change visibility and GET to read it (both methods remain available for compatibility).
+
+```powershell
+curl.exe -X POST "http://localhost:8080/api/spx/scoreboard/toggle"
+curl.exe "http://localhost:8080/api/spx/scoreboard/status"
+```
+
+A successful toggle returns the resulting state:
+
+```json
+{"ok": true, "message": "Scoreboard vist.", "on_air": true, "clock_running": false}
+```
+
+The next successful toggle returns `on_air: false` and the message "Scoreboard skjult." The explicit `show` and `hide` endpoints and clock commands also return both status fields. Example status response with the clock running:
+
+```json
+{"ok": true, "on_air": true, "clock_running": true}
+```
+
+Visibility is shared with the GUI's "Vis scoreboard" switch. Successful clear-all-layers calls clear the tracked state and reset the clock. Hiding the scoreboard does not pause or reset the match clock. Showing it again sends the current scoreboard fields and preserves the running or paused clock. A failed SPX toggle returns HTTP 502 and the last recorded visibility without flipping it.
+
+Status is based on commands accepted by SPX through BandyTools; it is not a direct renderer query. Standalone changes made in the SPX controller, renderer restarts and BandyTools restarts can make the status differ from the rendered output. The runtime tracking initially assumes the scoreboard is off and its clock stopped. Use the explicit show/hide command to reconcile it after such changes.
+
+For Bitfocus Companion, add a Generic – HTTP Requests connection, set its base URL to `http://localhost:8080`, and configure a single button's press action as HTTP POST to `/api/spx/scoreboard/toggle` with no body. To drive a colour feedback, read the boolean `on_air` from the toggle response and/or poll the status endpoint using a controller capable of periodic GET requests. Reading status never changes playout. If Companion runs on another PC, set the base URL to the LAN address of the BandyTools machine.
+
+The boolean `clock_running` is `true` only while the match clock is counting, including when the scoreboard is hidden, and `false` when paused or stopped. It follows the same accepted clock commands from the GUI, API and live main-match PubNub timer events. Failed clock commands leave it unchanged. For Companion, use the same status-polling trigger and JSON response variable (`scoreboard_status`) for both buttons. Set `JSON Stringify Result` off.
+
+Clock running feedback (green):
+
+```text
+$(custom:scoreboard_status)['clock_running'] === true
+```
+
+Clock paused/stopped feedback (red):
+
+```text
+$(custom:scoreboard_status)['clock_running'] === false
+```
+
+To control the clock, send POST requests to `/api/scoreboard/clock/start`, `/api/scoreboard/clock/pause`, or `/api/scoreboard/clock/stop` (reset).
 
 ### Batch update parameters
 
@@ -497,6 +542,7 @@ In this section `{action}` = `show` or `hide`, which maps to SPX play/stop. `out
 | `/api/spx/standings/{action}` | `out` (20000), `logo`, `tournament_id`, `tournament` | Show standings. tournament is displayed heading; defaults to the saved ID's name (or ID). |
 | `/api/spx/points-league/{action}` | `out` (manual), `logo` | Poengligaen. |
 | `/api/spx/penalty-league/{action}` | `out` (manual), `logo` | Buseligaen. |
+| `/api/spx/match-graphics/status` | None | Read the on-air flags for Spillere, Dommere, Tabell, Poengliga, Buseliga and Dagens kamper. |
 | `/api/spx/last-matches/{action}` | `home`, `away`, `out` (manual) | Latest matches for the two selected teams; names default to settings. |
 | `/api/spx/todays-matches` | None | Show today's matches with the saved team names and scores from the default incident files (manual duration). |
 | `/api/spx/todays-matches/hide` | None | Hide the daily match summary. |
@@ -510,6 +556,50 @@ curl.exe -X POST "http://localhost:8080/api/spx/standings/show?out=10000"
 curl.exe -X POST "http://localhost:8080/api/spx/todays-matches"
 curl.exe -X POST "http://localhost:8080/api/spx/todays-matches/hide"
 ```
+
+#### Match graphics status feedback in Companion
+
+One read-only GET request returns the visibility of the five team/competition graphics and Dagens kamper:
+
+```powershell
+curl.exe "http://localhost:8080/api/spx/match-graphics/status"
+```
+
+Example with Dagens kamper on air:
+
+```json
+{
+    "ok": true,
+    "players": false,
+    "referees": false,
+    "standings": false,
+    "points_league": false,
+    "penalty_league": false,
+    "todays_matches": true
+}
+```
+
+All six graphics, including Dagens kamper, share SPX layer 5 (webplayout and CasparCG). Only one of the six flags can be true at a time. Automatic score refreshes of Dagens kamper use the same layer and are skipped if it is no longer on air. Other graphics on layer 5, including the on-field lineups, status screen and last matches, replace the current graphic and turn all six flags off. SPX-accepted show/hide commands from the API and GUI share the same tracking. Expiration of numeric `out` (where supported) and successful clear-all-layers commands turn off the flags. Failed commands leave the last accepted state unchanged. As with the other shared-layer graphics, a hide stops layer 5 even if another graphic is currently displayed. The status is based on runtime BandyTools state, not a direct renderer query and not an observation of standalone SPX changes.
+
+The show/hide endpoints for all six graphics retain their parameters, and return all six flags and the selected graphic's `on_air` boolean along with the normal response. Companion can save this result in the same variable as the periodic status response.
+
+**Companion setup:**
+
+- Create a custom JSON variable `match_graphics_status` with startup value `{}`.
+- Enable a 1-second interval trigger with no conditions. Add a Generic HTTP GET action to `/api/spx/match-graphics/status`; header `{}`, JSON Response Data Variable `match_graphics_status`, JSON Stringify Result unchecked, Response Status Code Variable None.
+- On each button add the Internal: Variable: Check boolean expression feedback with a green background when true:
+
+| Graphic | Feedback expression | POST show URI |
+|---|---|---|
+| Spillere | `$(custom:match_graphics_status)['players'] === true` | `/api/spx/players/show` |
+| Dommere | `$(custom:match_graphics_status)['referees'] === true` | `/api/spx/referees/show` |
+| Tabell | `$(custom:match_graphics_status)['standings'] === true` | `/api/spx/standings/show?out=manual` |
+| Poengliga | `$(custom:match_graphics_status)['points_league'] === true` | `/api/spx/points-league/show` |
+| Buseliga | `$(custom:match_graphics_status)['penalty_league'] === true` | `/api/spx/penalty-league/show` |
+| Dagens kamper | `$(custom:match_graphics_status)['todays_matches'] === true` | `/api/spx/todays-matches` |
+
+For red feedback use the same expression with `=== false`. Replace `show` with `hide` in the corresponding route to stop the shared layer. For Dagens kamper, use `/api/spx/todays-matches/hide`. In show/hide actions use an empty JSON body (`{}`) and optionally store the response in `match_graphics_status` with JSON Stringify Result unchecked to update the button immediately. Tabell has a default 20-second duration; `out=manual` keeps it visible until hidden, like the GUI.
+
 
 ### Match incidents
 
@@ -539,8 +629,11 @@ curl.exe -X POST "http://localhost:8080/api/show/match-info/2?duration=10"
 |---|---|---|
 | `/api/spx/lower-third/{action}` | `header`, `info`, `logo`, `out` (manual), `n` (1) | Generic info lower third. n = 1–4 selects saved info settings. |
 | `/api/spx/image/{action}` | `image`, `x`, `y`, `width`, `height`, `out` (manual), `n` (1) | Image frame; n = 1–4 selects saved image settings. |
+| `/api/spx/diverse/status` | None | Read all four lower-third, all four image, and the weather on-air flags. |
+| `/api/spx/lower-third/status` | `n` (1) | Read the selected lower-third slot's `on_air`, plus all nine flags. |
+| `/api/spx/image/status` | `n` (1) | Read the selected image slot's `on_air`, plus all nine flags. |
 | `/api/spx/logo-frame/{action}` | `logo`, `x`, `y`, `width`, `height`, `out` (manual) | Logo in a frame. |
-| `/api/spx/weather/{action}` | `location`, `out` (manual) | Show/hide the weather graphic; location defaults to the saved heading/location. |
+| `/api/spx/weather/{action}` | `location`, `out` (manual) | Show/hide the weather graphic; location defaults to the saved heading/location. Returns the full Diverse status and weather `on_air`. |
 | `/api/spx/clear-all-layers` | None | Stop all SPX layers and clear BandyTools' on-air state/reset clock tracking. |
 
 Image and logo frame positions and sizes are pixels on a 1920×1080 canvas; coordinates and dimensions must parse as numbers on show. The file/asset path must be nonempty (after applying saved settings). Omitted Diverse parameters use the corresponding saved values. Several shortcuts share SPX layers/templates, so showing a second info or image may replace the first. `clear-all-layers` is global and should be used deliberately during a broadcast.
@@ -553,6 +646,61 @@ curl.exe -X POST "http://localhost:8080/api/spx/lower-third/hide"
 # Stops all SPX graphics:
 curl.exe -X POST "http://localhost:8080/api/spx/clear-all-layers"
 ```
+
+#### Diverse graphics status feedback in Companion
+
+One read-only GET request updates the feedback for all nine buttons:
+
+```powershell
+curl.exe "http://localhost:8080/api/spx/diverse/status"
+```
+
+Example: lower-third 2 and image 3 are on air.
+
+```json
+{
+    "ok": true,
+    "lower_third_1": false,
+    "lower_third_2": true,
+    "lower_third_3": false,
+    "lower_third_4": false,
+    "image_1": false,
+    "image_2": false,
+    "image_3": true,
+    "image_4": false,
+    "weather": false
+}
+```
+
+All four lower-thirds share SPX layer 4; the four images share layer 18. A new graphic replaces the previous one on its layer, and the lower-third and image layers can be active independently. Weather and the corners graphic share the lower-third layer and turn the Diverse lower-third flags off when displayed. The `weather` flag is true only while the weather graphic is on air; another lower-third on layer 4, hide, expiry or clear-all turns it off. The weather-data auto-fetch process does not change this flag. Successful hide and global clear commands turn the corresponding flags off, including timed automatic outs. Failed requests preserve the previously accepted state. Existing hide behaviour is unchanged: hide stops the entire corresponding shared layer regardless of n. Status is runtime state based on commands accepted by SPX through BandyTools, not a direct renderer query, and starts off after BandyTools restarts.
+
+The individual status routes accept `?n=1` through `?n=4` and include `n` and `on_air` as well as the full set of nine flags. Invalid slot numbers return HTTP 400. The lower-third and image show/hide routes return the same fields along with their normal result, so Companion can update immediately after a command. Weather show/hide also returns all nine flags and an `on_air` boolean for weather.
+
+For Companion (using the existing Generic HTTP Requests connection):
+
+1. Create a custom JSON variable named `diverse_status` with startup value `{}`, rather than reusing the scoreboard variable.
+2. Add an enabled interval trigger (1 second, no conditions), with a GET action to `/api/spx/diverse/status`. Set the header to `{}`, JSON Response Data Variable to `diverse_status`, JSON Stringify Result unchecked, and Response Status Code Variable to None.
+3. On each of the nine graphics buttons, use **Internal: Variable: Check boolean expression**. Example green feedback for lower-third 2:
+
+   ```text
+   $(custom:diverse_status)['lower_third_2'] === true
+   ```
+
+   Example green feedback for image 3:
+
+   ```text
+   $(custom:diverse_status)['image_3'] === true
+   ```
+
+   Example green feedback for weather:
+
+   ```text
+   $(custom:diverse_status)['weather'] === true
+   ```
+
+   For red OFF feedback, use the same expression with `=== false`. A neutral default colour can indicate the status has not been received. Change the number in the key for each slot.
+4. Use the existing show/hide POST actions (e.g. `/api/spx/lower-third/show?n=2` and `/api/spx/image/show?n=3` or `/api/spx/weather/show`), with the JSON Response Data Variable also set to `diverse_status` if immediate feedback is wanted. Only poll the status endpoint, not the show/hide commands.
+
 
 ## Status screen (Statusskjerm)
 
@@ -657,8 +805,8 @@ Stop any other active slots and automatic weather if appropriate. Use the global
 | File | Responsibility | Registered paths |
 |---|---|---:|
 | `match_api.py` | API index and lineup operations | 7 |
-| `scoreboard_api.py` | Scoreboard, clock, corners, suspension, shootout and corner graphic | 16 |
-| `spx_api.py` | SPX graphics and incident playout | 17 |
+| `scoreboard_api.py` | Scoreboard, visibility, clock, corners, suspension, shootout and corner graphic | 19 |
+| `spx_api.py` | SPX graphics, match/Diverse status and incident playout | 21 |
 | `config_api.py` | Status, cache, PubNub, alias routes and weather auto | 12 |
 | `fetch_api.py` | One-shot fetch commands | 8 |
 | `api_common.py` | Shared route decorator, response mapping, defaults | — |
@@ -667,7 +815,7 @@ Stop any other active slots and automatic weather if appropriate. Use the global
 | `live_match_service.py` | PubNub subscription/history, incident normalization | — |
 | `live_players_service.py` | Shared main-match roster JSON | — |
 
-Total: 60 route paths, all with GET and POST.
+Total: 67 route paths, all with GET and POST.
 
 ### Common problems
 

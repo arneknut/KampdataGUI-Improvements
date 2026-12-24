@@ -87,21 +87,8 @@ SPX is responsible for rendering the graphical output. BandyTools prepares the d
 
 BandyTools combines several data sources and processes them into the formats required by the GUI and broadcast graphics:
 
-```text
-NBF match events (PubNub)       NBF data APIs        MET Norway weather
-            |                       |                      |
-            +-----------------------+----------------------+
-                                    |
-                              BandyTools
-                  Match processing, validation, state
-                        and operator-controlled playout
-                         /             |              \
-                 NiceGUI dashboard   JSON files     HTTP API
-                         \             |              /
-                            SPX Graphics control
-                                    |
-                           Broadcast graphics output
-```
+![alt text](image.png)
+
 
 The PubNub processor uses the selected match-specific channel, fetches retained history and listens for new messages. It handles stable event IDs, duplicate messages, corrections and deletions. Scores and incident lists are recalculated from active events, and JSON outputs are replaced atomically.
 

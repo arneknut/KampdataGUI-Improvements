@@ -1,9 +1,10 @@
 from __future__ import annotations
 from pathlib import Path
+from fastapi.responses import JSONResponse
 from bandy_app import (
-    DEFAULT_OUT, DEFAULT_SCORE, DIVERSE_COUNT, NUM_MATCHES, STATUS_HOOKS, STATUS_STATE,
+    DEFAULT_OUT, DEFAULT_SCORE, DIVERSE_COUNT, NUM_MATCHES, ON_AIR_OWNER, STATUS_HOOKS, STATUS_STATE,
     _s, api_config, build_tournament_options, clear_all_layers, hide_todays_matches,
-    invalid, lineups_save, load_current_score, reset_new_data, resolve_path,
+    invalid, is_on_air, lineups_save, load_current_score, reset_new_data, resolve_path,
     show_image, show_incidents, show_last_matches, show_lineup_field, show_logo_frame,
     show_lower_third, show_match_info, show_penalty_league, show_players,
     show_points_league, show_referees, show_standings, show_status_screen,
@@ -11,9 +12,34 @@ from bandy_app import (
 )
 from api_common import api_route, api_response, Action, _command, _file, _first_incident, _saved
 
+def _match_graphics_status() -> dict[str, bool]:
+    """Read the same SPX layer owners used by the match-graphics GUI switches."""
+    return {
+        'players': is_on_air('lagoppstillinger'),
+        'referees': is_on_air('dommere'),
+        'standings': is_on_air('serietabell'),
+        'points_league': is_on_air('poengligaen'),
+        'penalty_league': is_on_air('buseligaen'),
+        'todays_matches': is_on_air('dagens-kamper'),
+    }
+
+
+def _match_graphics_response(result: dict, key: str) -> JSONResponse:
+    """Include the complete feedback snapshot after a show/hide request."""
+    status = _match_graphics_status()
+    return api_response({**result, 'on_air': status[key], **status})
+
+
+@api_route('/api/spx/match-graphics/status')
+async def api_match_graphics_status():
+    """Read team, competition and daily match graphic visibility without sending SPX commands."""
+    return JSONResponse({'ok': True, **_match_graphics_status()},
+                        headers={'Cache-Control': 'no-store'})
+
+
 @api_route('/api/spx/players/{action}')
 async def api_players(action: Action, out: str = DEFAULT_OUT):
-    return api_response(await show_players(_command(action), out))
+    return _match_graphics_response(await show_players(_command(action), out), 'players')
 
 @api_route('/api/spx/lineup-field/{action}')
 async def api_lineup_field(action: Action, out: str = DEFAULT_OUT, save: bool = True,
@@ -44,7 +70,7 @@ async def api_status_screen(action: Action, text: str | None = None):
 
 @api_route('/api/spx/referees/{action}')
 async def api_referees(action: Action, out: str = DEFAULT_OUT):
-    return api_response(await show_referees(_command(action), out))
+    return _match_graphics_response(await show_referees(_command(action), out), 'referees')
 
 @api_route('/api/spx/standings/{action}')
 async def api_standings(action: Action, out: str = DEFAULT_OUT, logo: str | None = None,
@@ -52,18 +78,20 @@ async def api_standings(action: Action, out: str = DEFAULT_OUT, logo: str | None
     config = api_config()
     tid = _s(tournament_id) or _s(config['TOURNAMENT_ID'])
     name = _s(tournament) or build_tournament_options(config).get(tid, tid)
-    return api_response(await show_standings(_command(action), out,
-                                             _s(logo) or _s(config['LOGO_FILE']), name))
+    return _match_graphics_response(await show_standings(
+        _command(action), out, _s(logo) or _s(config['LOGO_FILE']), name), 'standings')
 
 @api_route('/api/spx/points-league/{action}')
 async def api_points_league(action: Action, out: str = 'manual', logo: str | None = None):
     config = api_config()
-    return api_response(await show_points_league(_command(action), out, _s(logo) or _s(config['LOGO_FILE'])))
+    return _match_graphics_response(await show_points_league(
+        _command(action), out, _s(logo) or _s(config['LOGO_FILE'])), 'points_league')
 
 @api_route('/api/spx/penalty-league/{action}')
 async def api_penalty_league(action: Action, out: str = 'manual', logo: str | None = None):
     config = api_config()
-    return api_response(await show_penalty_league(_command(action), out, _s(logo) or _s(config['LOGO_FILE'])))
+    return _match_graphics_response(await show_penalty_league(
+        _command(action), out, _s(logo) or _s(config['LOGO_FILE'])), 'penalty_league')
 
 @api_route('/api/spx/last-matches/{action}')
 async def api_last_matches(action: Action, home: str | None = None, away: str | None = None,
@@ -90,12 +118,12 @@ async def api_todays_matches():
     rows = [row(config['HOME_TEAM_NAME'], config['AWAY_TEAM_NAME'], 'kamphendelser.json')]
     rows += [row(config[f'HOME_TEAM{n}'], config[f'AWAY_TEAM{n}'], f'kamphendelser-{n}.json')
              for n in range(1, NUM_MATCHES + 1)]
-    return api_response(await show_todays_matches(rows))
+    return _match_graphics_response(await show_todays_matches(rows), 'todays_matches')
 
 @api_route('/api/spx/todays-matches/hide')
 async def api_todays_matches_hide():
     """'Skjul dagens kamper'."""
-    return api_response(await hide_todays_matches())
+    return _match_graphics_response(await hide_todays_matches(), 'todays_matches')
 
 @api_route('/api/show/incidents')
 async def api_show_incidents(incident: str | None = None, home: str | None = None,
@@ -126,6 +154,46 @@ async def api_show_match_info(n: int, incident: str | None = None, home: str | N
         _s(incident) or _first_incident(json_file, True), None, None,
         audio_file=config['PLING_AUDIO_FILE']))
 
+def _diverse_status() -> dict[str, bool]:
+    """Read the owners already tracked by the Diverse tab's Vis switches."""
+    return {
+        **{f'lower_third_{n}': is_on_air(f'info-{n}') for n in range(1, DIVERSE_COUNT + 1)},
+        **{f'image_{n}': is_on_air(f'image-{n}') for n in range(1, DIVERSE_COUNT + 1)},
+        'weather': is_on_air('weather-forecast'),
+    }
+
+
+def _diverse_slot_status(kind: str, n: int) -> dict:
+    status = _diverse_status()
+    return {'n': n, 'on_air': status[f'{kind}_{n}'], **status}
+
+
+@api_route('/api/spx/diverse/status')
+async def api_diverse_status():
+    """Read all lower-third, image and weather flags without sending SPX commands."""
+    return JSONResponse({'ok': True, **_diverse_status()},
+                        headers={'Cache-Control': 'no-store'})
+
+
+# Register static status routes before the corresponding {action} routes.
+@api_route('/api/spx/lower-third/status')
+async def api_lower_third_status(n: int = 1):
+    """Read the selected lower-third slot and the complete Diverse status."""
+    if not 1 <= n <= DIVERSE_COUNT:
+        return api_response(invalid(f'n must be 1-{DIVERSE_COUNT}.'))
+    return JSONResponse({'ok': True, **_diverse_slot_status('lower_third', n)},
+                        headers={'Cache-Control': 'no-store'})
+
+
+@api_route('/api/spx/image/status')
+async def api_image_status(n: int = 1):
+    """Read the selected image slot and the complete Diverse status."""
+    if not 1 <= n <= DIVERSE_COUNT:
+        return api_response(invalid(f'n must be 1-{DIVERSE_COUNT}.'))
+    return JSONResponse({'ok': True, **_diverse_slot_status('image', n)},
+                        headers={'Cache-Control': 'no-store'})
+
+
 @api_route('/api/spx/lower-third/{action}')
 async def api_lower_third(action: Action, header: str | None = None, info: str | None = None,
                           logo: str | None = None, out: str = 'manual', n: int = 1):
@@ -136,9 +204,16 @@ async def api_lower_third(action: Action, header: str | None = None, info: str |
     if not 1 <= n <= DIVERSE_COUNT:
         return api_response(invalid(f'n must be 1-{DIVERSE_COUNT}.'))
     config = api_config()
-    return api_response(await show_lower_third(
-        _saved(config, f'DIVERSE_INFO_{n}_HEADER', header), _saved(config, f'DIVERSE_INFO_{n}_INFO', info),
-        _s(logo) or _s(config['LOGO_FILE']), _command(action), out))
+    # The four cards share one rundown item, so identify the owner just as
+    # the GUI's graphic_switch does. Other lower-thirds keep their own owners.
+    token = ON_AIR_OWNER.set(f'info-{n}')
+    try:
+        result = await show_lower_third(
+            _saved(config, f'DIVERSE_INFO_{n}_HEADER', header), _saved(config, f'DIVERSE_INFO_{n}_INFO', info),
+            _s(logo) or _s(config['LOGO_FILE']), _command(action), out)
+    finally:
+        ON_AIR_OWNER.reset(token)
+    return api_response({**result, **_diverse_slot_status('lower_third', n)})
 
 @api_route('/api/spx/image/{action}')
 async def api_image(action: Action, image: str | None = None, x: str | None = None, y: str | None = None,
@@ -150,9 +225,14 @@ async def api_image(action: Action, image: str | None = None, x: str | None = No
     if not 1 <= n <= DIVERSE_COUNT:
         return api_response(invalid(f'n must be 1-{DIVERSE_COUNT}.'))
     config, key = api_config(), f'DIVERSE_IMAGE_{n}_'
-    return api_response(await show_image(
-        _saved(config, key + 'FILE', image), _saved(config, key + 'X', x), _saved(config, key + 'Y', y),
-        _saved(config, key + 'W', width), _saved(config, key + 'H', height), _command(action), out))
+    token = ON_AIR_OWNER.set(f'image-{n}')
+    try:
+        result = await show_image(
+            _saved(config, key + 'FILE', image), _saved(config, key + 'X', x), _saved(config, key + 'Y', y),
+            _saved(config, key + 'W', width), _saved(config, key + 'H', height), _command(action), out)
+    finally:
+        ON_AIR_OWNER.reset(token)
+    return api_response({**result, **_diverse_slot_status('image', n)})
 
 @api_route('/api/spx/logo-frame/{action}')
 async def api_logo_frame(action: Action, logo: str | None = None, x: str | None = None, y: str | None = None,
@@ -171,8 +251,10 @@ async def api_weather(action: Action, location: str | None = None, out: str = 'm
     """'Vis vær' / 'Skjul vær': the weather lower third. The location defaults to what is
     saved on the Diverse tab."""
     config = api_config()
-    return api_response(await show_weather(
-        _saved(config, 'DIVERSE_WEATHER_LOCATION', location), _command(action), out))
+    result = await show_weather(
+        _saved(config, 'DIVERSE_WEATHER_LOCATION', location), _command(action), out)
+    status = _diverse_status()
+    return api_response({**result, 'on_air': status['weather'], **status})
 
 @api_route('/api/spx/clear-all-layers')
 async def api_clear_all_layers():

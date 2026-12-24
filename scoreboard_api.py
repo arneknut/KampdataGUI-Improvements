@@ -7,8 +7,8 @@ from bandy_app import (
     SB_SUSPENSION_CLOCK, SB_TEAMS, SB_UP, SUSP_TYPES, _s, api_config,
     corners_lower_third_lines, invalid, parse_susp_time, sb_add_suspension,
     sb_all_fields, sb_apply, sb_mirror_ui, sb_normalize, sb_pause_suspensions,
-    sb_remove_suspension, sb_set_suspension_time, sb_step, sb_susp_left,
-    sb_susp_paused, sb_suspensions, send_scorebug, show_lower_third,
+    sb_playout_status, sb_remove_suspension, sb_set_suspension_time, sb_step, sb_susp_left,
+    sb_set_visibility, sb_susp_paused, sb_suspensions, send_scorebug, show_lower_third,
 )
 from api_common import api_route, api_response, Action, Team
 
@@ -33,14 +33,25 @@ async def api_scoreboard_state():
                                     'match': s['ends'] is None, 'paused': sb_susp_paused(s)} for s in sb_suspensions(side)]
                             for side in SB_TEAMS}}
 
+# Static paths must be registered BEFORE the {action} route.
+@api_route('/api/spx/scoreboard/status')
+async def api_scoreboard_visibility_status():
+    """Last accepted visibility and clock state, shared with the GUI."""
+    return JSONResponse({'ok': True, **sb_playout_status()},
+                        headers={'Cache-Control': 'no-store'})
+
+
+@api_route('/api/spx/scoreboard/toggle')
+async def api_scoreboard_toggle():
+    """Toggle the tracked scoreboard visibility and return visibility and clock state."""
+    return api_response(await sb_set_visibility('toggle'))
+
+
 @api_route('/api/spx/scoreboard/{action}')
 async def api_scoreboard_show(action: Action):
     """'Vis scoreboard' (sends everything) / 'Skjul scoreboard'."""
-    if action == 'show':
-        return api_response(await send_scorebug('play', {**sb_all_fields(), 'f15': ''},
-                                                'Scoreboard vist.'))
-    sb_mirror_ui({'clock': 'stoppet'})
-    return api_response(await send_scorebug('stop', {}, 'Scoreboard skjult.'))
+    return api_response(await sb_set_visibility(action))
+
 
 @api_route('/api/scoreboard/resend')
 async def api_scoreboard_resend():
@@ -128,7 +139,7 @@ async def api_scoreboard_clock(command: Literal['start', 'pause', 'stop']):
         sb_mirror_ui({'clock': {'start': 'kjører', 'pause': 'pauset',
                                 'stop': 'stoppet (tilbake til starttid)'}[command]})
         result['message'] = f'Klokke: {command}.'
-    return api_response(result)
+    return api_response({**result, **sb_playout_status()})
 
 @api_route('/api/scoreboard/period/{preset}')
 async def api_scoreboard_period(preset: Literal['first', 'second', 'third', 'extra1', 'extra2', 'penalties']):
