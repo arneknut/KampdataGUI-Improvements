@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import ast
+import json
+import re
+import tempfile
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +12,7 @@ import unittest
 from urllib.parse import quote
 
 from bandy_live_processor import MatchProcessor
+from match_utils import format_event_time, is_goal_type
 from live_match_service import (LiveMatchSession, event_time, fetch_history,
                                 incident_document, penalty_description)
 
@@ -36,6 +40,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(snap['clock']['status'], 'Match ended')
         main = incident_document(snap, '8481912', 0)
         self.assertEqual(main['score'], {'home': 2, 'away': 6})
+        self.assertEqual(main['match']['attendance'], 38)
         self.assertEqual(main['teams']['corners'], {'home': 5, 'away': 7})
         self.assertEqual(Counter(e['type'] for e in main['events']),
                          {'Mål': 8, 'Hjørneslag': 12, 'Timeout': 1})
@@ -44,16 +49,32 @@ class ReplayTests(unittest.TestCase):
         # still include all first-period goals before the second-period goal.
         second_period_goal = next(e for e in main['events']
                                   if e['type'] == 'Mål' and e['period'] == '2.omgang')
-        self.assertEqual(second_period_goal['time'], '11:26')
+        self.assertEqual(second_period_goal['time'], '56:26')
         self.assertEqual(second_period_goal['score'], '2-4')
-        self.assertNotIn('56:26', [e['time'] for e in main['events']])
-        self.assertEqual(main['events'][-1]['time'], '37:27')
+        self.assertEqual(main['events'][-1]['time'], '82:27')
         self.assertEqual(main['events'][-1]['score'], '2-6')
         for n in range(1, 7):
             doc = incident_document(snap, '8481912', n)
             self.assertEqual(doc['event_count'], 8)
             self.assertTrue(all(e['type'] == 'Mål' for e in doc['events']))
             self.assertEqual(doc['score'], main['score'])
+
+    def test_attendance_metadata_without_incidents(self):
+        processor = MatchProcessor()
+        def attendance(p=processor):
+            return incident_document(p.snapshot(), '8481912', 0)['match']['attendance']
+        self.assertEqual(attendance(), -1)
+        for raw, expected in [(38, 38), ('125', 125), (0, 0), (-1, -1),
+                              ('-1', -1), (None, -1), ('', -1), (False, -1), (-2, -1)]:
+            with self.subTest(raw=raw):
+                processor.process_message({'MatchEventType': 'MatchData', 'Attendance': raw})
+                self.assertEqual(attendance(), expected)
+                self.assertEqual(incident_document(processor.snapshot(), '8481912', 0)['events'], [])
+        processor.process_message({'MatchEventType': 'MatchData', 'Attendance': 38})
+        processor.process_message({'MatchEventType': 'MatchData', 'HomeTeam': 'Updated'})
+        processor.process_message({'MatchEventType': 'TeamUpdate', 'Team': 'H', 'Players': []})
+        self.assertEqual(attendance(), 38)
+        self.assertEqual(attendance(MatchProcessor()), -1)  # new match/session
 
     def test_penalty_timeout_and_missed_shot(self):
         p = MatchProcessor()
@@ -81,6 +102,43 @@ class ReplayTests(unittest.TestCase):
             with self.subTest(invalid=value):
                 self.assertEqual(event_time({'Time': value, 'TotalMatchTime': '28:00'}),
                                  '28:00')
+
+    def test_second_period_time_offset(self):
+        cases = [
+            (200124, "2.omgang", 0, "45:00"),
+            (200124, "2.omgang", 1119, "63:39"),
+            ("200124", None, "2699", "89:59"),
+            (200124, "2.omgang", 2700, "45:00"),
+            (200124, "2.omgang", 2701, "45:01"),
+            (200124, "2.omgang", 4980, "83:00"),
+            (None, "2. omgang", 600, "55:00"),
+            (200123, "1.omgang", 1119, "18:39"),
+            (200123, "1.omgang", 2800, "46:40"),
+            (None, None, 1119, "18:39"),
+            (200125, None, 1119, "18:39"),
+        ]
+        for period, name, seconds, expected in cases:
+            with self.subTest(period=period, name=name, seconds=seconds):
+                self.assertEqual(event_time({"Period": period, "PeriodName": name,
+                                             "Time": seconds, "TotalMatchTime": "00:00"}),
+                                 expected)
+        self.assertEqual(event_time({"Period": 200124, "Time": None,
+                                     "TotalMatchTime": "63:39"}), "63:39")
+
+    def test_second_period_normalization_in_all_match_slots(self):
+        p = MatchProcessor()
+        for kind, eid, seconds in [('Goal', 'g', 600), ('Corner', 'c', 601),
+                                   ('Timeout', 't', 602), ('Penalty', 'p', 603),
+                                   ('Goal', 'g2', 3304)]:
+            p.process_message({'MatchEventType': kind, 'ClientId': eid, 'Team': 'H',
+                               'Period': 200124, 'PeriodName': '2.omgang', 'Time': seconds})
+        snap = p.snapshot()
+        self.assertEqual([e['time'] for e in incident_document(snap, '8481912', 0)['events']],
+                         ['55:00', '55:01', '55:02', '55:03', '55:04'])
+        for slot in range(1, 7):
+            doc = incident_document(snap, '8481912', slot)
+            self.assertEqual([e['time'] for e in doc['events']], ['55:00', '55:04'])
+            self.assertEqual(doc['score'], {'home': 2, 'away': 0})
 
     def test_incident_output_uses_time_and_infraction_name(self):
         p = MatchProcessor()
@@ -113,6 +171,81 @@ class ReplayTests(unittest.TestCase):
                 self.assertEqual(reason, expected)
                 # The infraction code must not be interpreted as minutes.
                 self.assertEqual(duration, 'Utvisning (ukjent varighet)')
+
+    def test_numeric_own_goal_json_and_lower_third(self):
+        # Actual NBF example: Team H is credited, and Player=0 is not a player.
+        message = {
+            "Assist": None,
+            "ClientId": "9399109f-927e-48a8-8360-aebc54746ac2",
+            "EventType": 200464, "GoalType": 200474, "Goalie": None,
+            "Id": -1343792907, "MatchEventType": "Goal", "MatchId": 8479074,
+            "Period": 200123, "PeriodName": "1.omgang", "PeriodTime": "25:11",
+            "Player": 0, "ServerTimeStamp": "2026-12-01T19:27:52.5376468Z",
+            "Team": "H", "Time": 1511, "TotalMatchTime": "25:11"
+        }
+        p = MatchProcessor()
+        p.process_message(message)
+        p.process_message(message)  # retransmission does not count twice
+        doc = incident_document(p.snapshot(), "8479074", 0, "Ready", "Solberg")
+        self.assertEqual(doc["score"], {"home": 1, "away": 0})
+        self.assertEqual(doc["events"], [{
+            "event_id": message["ClientId"], "side": "left", "team": "home",
+            "team_name": "Ready", "type": "Selvmål", "sub_type": None,
+            "score": "1-0", "time": "25:11", "period": "1.omgang",
+            "clock_time": None, "sub_incidents": [], "index": 0
+        }])
+        self.assertTrue(is_goal_type(doc["events"][0]["type"]))
+        self.assertNotIn("Unknown player", json.dumps(doc))
+        for slot in range(1, 7):
+            self.assertEqual(incident_document(p.snapshot(), "8479074", slot,
+                                               "Ready", "Solberg")["events"], doc["events"])
+
+        # Exercise actual app JSON reader and both SPX field builders, without
+        # loading the NiceGUI application or contacting the renderer.
+        tree = ast.parse((ROOT / "bandy_app.py").read_text(encoding="utf-8"))
+        names = {"normalize_event", "load_incident", "team_name_for", "player_label",
+                 "build_event_fields", "build_info_fields"}
+        nodes = [node for node in tree.body
+                 if isinstance(node, ast.FunctionDef) and node.name in names
+                 or isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == "GOAL_ICON"
+                    for target in node.targets)]
+        scope = {"Path": Path, "json": json, "re": re, "format_event_time": format_event_time,
+                 "ASSIST_ICON": "assist"}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "bandy_app.py", "exec"), scope)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "kamphendelser.json"
+            path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+            incident, home, away = scope["load_incident"](path)
+            fields = scope["build_event_fields"](incident, "logo.png", home, away)
+        self.assertEqual(fields, {"f0": "logo.png", "f1": "Mål Ready - Selvmål (1 - 0)",
+                                  "f2": "", "f3": scope["GOAL_ICON"], "f4": ""})
+        info = scope["build_info_fields"](incident, "logo.png", home, away)
+        self.assertEqual(info["f2"], "Selvmål")
+        # The old Mål/sub_type structure also uses the corrected lower third.
+        legacy = {**doc["events"][0], "type": "Mål", "sub_type": "Selvmål"}
+        self.assertEqual(scope["build_event_fields"](scope["normalize_event"](legacy),
+                                                    "logo.png", home, away), fields)
+        normal = {**legacy, "sub_type": None, "sub_incidents": [
+            {"reason": "Målscorer", "player_name": "Example Player", "player_number": 7}]}
+        standard = scope["build_event_fields"](scope["normalize_event"](normal),
+                                             "logo.png", home, away)
+        self.assertEqual(standard["f1"], "Mål - Ready: #7 Example Player (1-0)")
+        self.assertEqual(standard["f2"], "Uten assist")
+
+    def test_away_own_goal_and_textual_own_goal(self):
+        p = MatchProcessor()
+        p.process_message(goal("away-own", "A", GoalType="200474", Player=0, Time=60))
+        p.process_message(goal("home-own", "H", GoalTypeName="Own goal", Time=120))
+        p.process_message(goal("normal", "H", GoalType=200475, Player=42, Time=180))
+        doc = incident_document(p.snapshot(), "8481912", 0)
+        self.assertEqual(doc["score"], {"home": 2, "away": 1})
+        self.assertEqual([e["score"] for e in doc["events"]], ["0-1", "1-1", "2-1"])
+        self.assertEqual([e["type"] for e in doc["events"]], ["Selvmål", "Selvmål", "Mål"])
+        self.assertEqual(doc["events"][0]["team"], "away")
+        self.assertEqual(doc["events"][0]["sub_incidents"], [])
+        self.assertEqual(doc["events"][1]["sub_incidents"], [])
+        self.assertEqual(doc["events"][2]["sub_incidents"][0]["reason"], "Målscorer")
 
     def test_scored_shot_in_another_period_is_not_deduplicated(self):
         p = MatchProcessor()

@@ -166,7 +166,14 @@ def incident_document(snapshot: dict, match_id: str, n: int,
                        "clock_time": None, "sub_incidents": [s for s in subs if s]})
     for i, event in enumerate(output):
         event["index"] = i
-    return {"match": {"match": int(match_id)}, "source": "pubnub",
+    # Attendance is match metadata, not a playout incident. MatchData may
+    # update it without any change to the goals or other incidents.
+    attendance = snapshot.get("match", {}).get("Attendance", -1)
+    if isinstance(attendance, str) and attendance.strip().isascii() and attendance.strip().isdecimal():
+        attendance = int(attendance.strip())
+    if type(attendance) is not int or attendance < 0:
+        attendance = -1
+    return {"match": {"match": int(match_id), "attendance": attendance}, "source": "pubnub",
             "teams": {**names, "corners": corners}, "score": score,
             "event_count": len(output), "events": output}
 

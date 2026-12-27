@@ -1,7 +1,7 @@
 # BandyTools API documentation
 
 **Application:** Bandy kampverktøy (KampdataGUI-Improvements)  
-**Revision:** Match graphics shared layer 5 — 22 December 2026  
+**Revision:** Status screen attendance — 27 December 2026  
 **Base URL:** `http://localhost:8080`  
 **Coverage:** 67 registered API paths (including the API index and backwards-compatible aliases).
 
@@ -542,7 +542,7 @@ In this section `{action}` = `show` or `hide`, which maps to SPX play/stop. `out
 | `/api/spx/standings/{action}` | `out` (20000), `logo`, `tournament_id`, `tournament` | Show standings. tournament is displayed heading; defaults to the saved ID's name (or ID). |
 | `/api/spx/points-league/{action}` | `out` (manual), `logo` | Poengligaen. |
 | `/api/spx/penalty-league/{action}` | `out` (manual), `logo` | Buseligaen. |
-| `/api/spx/match-graphics/status` | None | Read the on-air flags for Spillere, Dommere, Tabell, Poengliga, Buseliga and Dagens kamper. |
+| `/api/spx/match-graphics/status` | None | Read the on-air flags for Spillere, Dommere, Tabell, Poengliga, Buseliga, Dagens kamper, Lagenes siste kamper and Statusskjerm. |
 | `/api/spx/last-matches/{action}` | `home`, `away`, `out` (manual) | Latest matches for the two selected teams; names default to settings. |
 | `/api/spx/todays-matches` | None | Show today's matches with the saved team names and scores from the default incident files (manual duration). |
 | `/api/spx/todays-matches/hide` | None | Hide the daily match summary. |
@@ -559,7 +559,7 @@ curl.exe -X POST "http://localhost:8080/api/spx/todays-matches/hide"
 
 #### Match graphics status feedback in Companion
 
-One read-only GET request returns the visibility of the five team/competition graphics and Dagens kamper:
+One read-only GET request returns the visibility of eight graphics, including Lagenes siste kamper and Statusskjerm:
 
 ```powershell
 curl.exe "http://localhost:8080/api/spx/match-graphics/status"
@@ -575,13 +575,15 @@ Example with Dagens kamper on air:
     "standings": false,
     "points_league": false,
     "penalty_league": false,
-    "todays_matches": true
+    "todays_matches": true,
+    "last_matches": false,
+    "status_screen": false
 }
 ```
 
-All six graphics, including Dagens kamper, share SPX layer 5 (webplayout and CasparCG). Only one of the six flags can be true at a time. Automatic score refreshes of Dagens kamper use the same layer and are skipped if it is no longer on air. Other graphics on layer 5, including the on-field lineups, status screen and last matches, replace the current graphic and turn all six flags off. SPX-accepted show/hide commands from the API and GUI share the same tracking. Expiration of numeric `out` (where supported) and successful clear-all-layers commands turn off the flags. Failed commands leave the last accepted state unchanged. As with the other shared-layer graphics, a hide stops layer 5 even if another graphic is currently displayed. The status is based on runtime BandyTools state, not a direct renderer query and not an observation of standalone SPX changes.
+All eight graphics share SPX layer 5 (webplayout and CasparCG). Only one of the eight flags can be true at a time. Automatic score refreshes of Dagens kamper and updates to Statusskjerm use the same layer and are skipped if the respective graphic is no longer on air. Other graphics on layer 5, such as the on-field lineups, replace the current graphic and turn all eight flags off. SPX-accepted show/hide commands from the API and GUI share the same tracking. Expiration of numeric `out` (where supported) and successful clear-all-layers commands turn off the flags. Failed commands leave the last accepted state unchanged. As with the other shared-layer graphics, a hide stops layer 5 even if another graphic is currently displayed. The status is based on runtime BandyTools state, not a direct renderer query and not an observation of standalone SPX changes.
 
-The show/hide endpoints for all six graphics retain their parameters, and return all six flags and the selected graphic's `on_air` boolean along with the normal response. Companion can save this result in the same variable as the periodic status response.
+The show/hide endpoints for all eight graphics retain their parameters, and return all eight flags and the selected graphic's `on_air` boolean along with the normal response. Companion can save this result in the same variable as the periodic status response.
 
 **Companion setup:**
 
@@ -597,6 +599,8 @@ The show/hide endpoints for all six graphics retain their parameters, and return
 | Poengliga | `$(custom:match_graphics_status)['points_league'] === true` | `/api/spx/points-league/show` |
 | Buseliga | `$(custom:match_graphics_status)['penalty_league'] === true` | `/api/spx/penalty-league/show` |
 | Dagens kamper | `$(custom:match_graphics_status)['todays_matches'] === true` | `/api/spx/todays-matches` |
+| Lagenes siste kamper | `$(custom:match_graphics_status)['last_matches'] === true` | `/api/spx/last-matches/show` |
+| Vis statusskjerm | `$(custom:match_graphics_status)['status_screen'] === true` | `/api/spx/status-screen/show` |
 
 For red feedback use the same expression with `=== false`. Replace `show` with `hide` in the corresponding route to stop the shared layer. For Dagens kamper, use `/api/spx/todays-matches/hide`. In show/hide actions use an empty JSON body (`{}`) and optionally store the response in `match_graphics_status` with JSON Stringify Result unchecked to update the button immediately. Tabell has a default 20-second duration; `out=manual` keeps it visible until hidden, like the GUI.
 
@@ -710,7 +714,9 @@ For Companion (using the existing Generic HTTP Requests connection):
 | `/api/status-screen/text` | `text` (empty clears) | Set status text and update the graphic immediately if on air. |
 | `/api/spx/status-screen/{action}` | `text` | Show/hide status screen, using scoreboard names, colours, logos, score/corners and the goals JSON. Show can set the text first. |
 
-The status screen graphic is manual duration and reads the main event file from the fixed SPX path `Data/kamphendelser.json`. The text endpoint returns on-air tracking from BandyTools and does not report the SPX update result separately.
+The status screen graphic is manual duration and reads the main event file from the fixed SPX path `Data/kamphendelser.json`. The text endpoint returns on-air tracking from BandyTools and does not report the SPX update result separately. The SPX show/hide endpoints also return the complete eight-flag match graphics status snapshot (including `status_screen`); see [Match graphics status feedback in Companion](#match-graphics-status-feedback-in-companion).
+
+The updated SPX template reads `match.attendance` from that same JSON file (populated from PubNub `MatchData.Attendance`). The footer shows Tilskuere for nonnegative integers, including zero, and hides it for -1 or missing/invalid data. Attendance changes for Dagens kamp refresh the graphic only when already on air. No new SPX field or Companion parameter is required.
 
 Example status response:
 

@@ -1883,7 +1883,8 @@ async def show_status_screen(fields: dict[str, str] | None = None, command: str 
     sent = {**(fields or {}), "f11": STATUS_EVENTS_FIELD}
     return await send_to_spx("statusskjerm", "SSKSTREAM", "SSKBANDY", STATUS_TEMPLATE, sent,
                              'Statusskjerm vist.' if command == 'play' else 'Statusskjerm skjult.',
-                             command, out="manual", layer=PLAYERS_LAYER, quiet=quiet)
+                             command, out="manual", layer=PLAYERS_LAYER, quiet=quiet,
+                             require_owner="statusskjerm" if command == "update" else None)
 
 
 async def show_lineup_field(command: str = "play", out: str = DEFAULT_OUT) -> dict:
@@ -4319,6 +4320,15 @@ def index() -> None:
                             SB_UI_SETTERS[key](str(doc['teams']['corners'][side]))
                 if live_sessions.get(n) is not session:
                     return
+                # The status screen reads attendance from the main incident file.
+                # Refresh only if it is already on air, including history loads
+                # and attendance-only updates (no score or corner change).
+                if (n == 0 and (force or old is None or
+                        doc['match']['attendance'] != old.get('match', {}).get('attendance', -1))
+                        and is_on_air('statusskjerm')):
+                    await show_status_screen(status_screen_fields(), 'update', quiet=True)
+                    if live_sessions.get(n) is not session:
+                        return
                 pending = live_pending[n]
                 pending[:] = [eid for eid in pending if eid in new_ids]
                 # Never play a Delete as a new lower third or replay an edited goal.

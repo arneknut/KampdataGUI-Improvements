@@ -20,12 +20,79 @@ start PubNub again for the new match. Closing the page releases its subscription
 
 Dagens kamp: Goal, Corner, Timeout and Penalty feed the existing SPX event
 template. Goals and corner counts also update the scoreboard according to its
-existing Live controls. Live match start/period start/match end timer markers
-retain the previous scoreboard clock behavior, without replaying old clocks.
+existing Live controls. Live Timer messages of type Match start, Period start
+and Start start/resume the scoreboard clock. Stop, Period end and Match end
+pause it (without resetting it). Historical Timer messages and timers from
+Kamp 1–6 never send clock commands to SPX.
+Live AddedTime messages for Dagens kamp accumulate Tilleggstid (f6) in both
+the scoreboard and SPX. Each event adds its seconds to the current period's
+total (120 + 60 = 180 seconds, displayed as 3 minutes). The total is rounded
+once to the existing half-minute increment. Duplicate events are counted
+once; corrections and deletions adjust the total. Zero adds nothing, and
+a zero total hides the additional time. A new period starts a new total.
+Invalid values are ignored. History contributes to the running total but
+does not send scoreboard updates; Kamp 1–6 never update Tilleggstid.
+
+PENALTY CLOCK (UTVISNINGER)
+-------------------------
+Both teams' active timed penalties pause on live Period end or Match end
+and resume on live Match start or Period start for Dagens kamp. If the
+feed omits Period start, a Timer Start in a different period after Period end
+also resumes penalties, even if Timer Update already announced the new
+period. Update alone and ordinary same-period Start/Stop do not affect
+penalty clocks. The Scoreboard
+tab also has Pause utvisninger and Fortsett utvisninger buttons, independent
+of the main game clock. An operator can override the automatic state; the
+next live period transition sets it again. New timed penalties added while
+paused start paused, and editing the time left preserves the pause state.
+
+Live AddedTime adds its raw seconds to all timed penalties active at
+receipt (running or paused), not to untimed Match penalties. Each unique
+event is applied once; corrections/deletions adjust only the original
+recipients which are still active. Historical replay and games 1–6 never
+extend existing penalties. Setting Tilleggstid by hand only changes f6.
+
+Install the updated NBF/scorebug.html as well as the Python files.
+f24/f25 retain the original id|label|kind|seconds|rev format while running,
+and append |paused when frozen. Pause/resume and extensions increment rev.
+Earlier scorebug templates ignore this sixth field and cannot freeze timers.
+
+API: POST /api/scoreboard/suspensions/pause
+     POST /api/scoreboard/suspensions/continue (or /resume)
+GET /api/scoreboard includes suspensions_paused and each penalty's paused
+flag. Penalty clocks and their AddedTime receipts remain runtime state.
 
 Kamp 1–6: only goals feed the existing match-info SPX template; the summary
 score is updated. Missed penalty shots are not sent. A successful penalty shot
 with an explicit scored result is a goal, with a matching Goal message deduplicated.
+
+SPILLERE / DOMMERE
+-----------------
+The Dagens kamp subscription also updates the output filename selected on the
+Spillere/Dommere tab (normally spillere.json). MatchData supplies the team names,
+players, goalkeepers, coaches and referees. TeamUpdate replaces the squad for
+the specified home/away team; the other team and referees are unchanged unless
+the feed explicitly supplies an update. Historical rosters are loaded too.
+Kamp 1–6 cannot overwrite the shared roster. The MatchId on Spillere/Dommere
+follows the main match when roster data is published. The player/referee and
+Lagoppstillinger displays refresh automatically, preserving valid manual lineup
+selections for the same match. Identical roster data is not rewritten.
+The manual Hent spillere button remains available. Same-match REST details
+not supplied by the feed (e.g. referee organization and played flags) are
+retained where available. Unknown details are not looked up automatically.
+The feed's Id is used as personId/refereeId; the feed identifies goalkeepers
+and coaches but does not supply exact staff roles or positions on the field.
+The automatic updates write the same JSON structure as the manual button.
+
+Status screen attendance
+------------------------
+PubNub MatchData.Attendance is saved as match.attendance in each incident
+JSON file. A nonnegative integer (including 0) is shown as Tilskuere in the
+centre of the status screen footer; -1, missing or invalid values are hidden.
+An attendance-only change from Dagens kamp refreshes the status screen if
+already on air, including when history is loaded. Other matches never
+refresh the status screen. Install the updated NBF/status_screen.html in
+the SPX template folder as well as updating the Python application.
 
 The existing Spilleliste and Pause switches control automatic lower-third
 playout, including the configured playout interval. Each new incident is queued
@@ -64,12 +131,17 @@ infraction code is not used as the penalty duration. The prior reason fields
 are used if no usable InfractionName is present. Unknown numeric-only penalty types
 are not guessed; they are shown as "Utvisning (ukjent varighet)" and require
 operator confirmation of the card duration. Goal subtype text is recognized
-where the feed provides it; numeric-only special goal type codes other than the
-ordinary goal need additional live samples.
+where provided. GoalType 200474 (own goal) is also recognized without a type
+name: it counts for the credited Team, exports type "Selvmål" with empty
+sub_incidents, and is eligible for goal-only slots. The event lower third
+shows "Mål Ready - Selvmål (1 - 0)" with the usual goal icon and no second
+line. Other unknown numeric-only special goal codes need additional samples.
 
 INCIDENT TIME FIX: For every incident, the JSON time is calculated from Time
 (seconds), e.g. 4980 -> "83:00", ignoring TotalMatchTime whenever Time is valid.
-No period offset is added; in older recorded feeds Time resets at half-time.
+In second-period messages (Period 200124 or, if absent, PeriodName 2.omgang),
+Time below 2700 seconds gets a 2700-second offset. Already cumulative Time
+at or above 45:00 is unchanged.
 Incidents are ordered by period and time to keep the running score correct.
 For old messages with no valid Time, TotalMatchTime/PeriodTime are fallback values.
 
@@ -81,8 +153,14 @@ that slot. /api/auto-fetch remains an alias to the new /api/pubnub controls:
     /api/pubnub/0
     /api/pubnub/0/start
     /api/pubnub/0/stop
-The open NiceGUI page owns the subscription. Old AUTO_FETCH_ENABLED settings
-are not restored, to avoid unexpectedly starting an on-air workflow.
+The open NiceGUI page owns the subscription. The seven PubNub switches are
+saved immediately in config.json (PUBNUB_ENABLED, slots 0-6) and restored once
+the GUI page has been built. A page close or application shutdown releases the
+subscriptions without clearing the saved choices. Turning a switch off,
+changing its match/output or a terminal subscription error stops that slot
+and clears its saved choice. History is loaded as a baseline, not replayed as
+new incidents. Old AUTO_FETCH_ENABLED settings are ignored: they belonged to
+the legacy HTML auto-fetch workflow. A GUI page must still be open.
 
 Configuration: default subscribe key is the public subscription key identified
 from the Kampsenter client. To use a different authorized subscription key:
