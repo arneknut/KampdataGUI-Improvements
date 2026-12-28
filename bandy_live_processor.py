@@ -46,6 +46,7 @@ class MatchProcessor:
         # Only the session's live drain exposes these changes to penalty clocks.
         self.added_time_change: tuple[object, float, bool] | None = None
         self.penalty_period_pause: bool | None = None
+        self.scoreboard_clock_command: str | None = None
         # Remember the period that actually ended. A feed can announce the
         # next period with Timer Update(s), then Start, without Period start.
         self._penalty_ended_period: str | None = None
@@ -221,6 +222,7 @@ class MatchProcessor:
         self.added_time_updated = False
         self.added_time_change = None
         self.penalty_period_pause = None
+        self.scoreboard_clock_command = None
         self._update_added_time(message)
         if event_type == "Timer":
             kind = message.get("TypeName")
@@ -233,6 +235,14 @@ class MatchProcessor:
                     (previous is None or previous.get("TypeName") != kind) and
                     (period is None or period == self._added_time_period)):
                 effective_period = period or self._added_time_period
+                # Only current, non-duplicate transitions drive both clocks.
+                # A stale Start from the ended half must not restart either.
+                if not (kind == "Start" and self._penalty_ended_period is not None
+                        and effective_period == self._penalty_ended_period):
+                    self.scoreboard_clock_command = {
+                        "Match start": "start", "Period start": "start", "Start": "start",
+                        "Stop": "pause", "Period end": "pause", "Match end": "pause",
+                    }.get(kind)
                 if kind == "Period end":
                     self.penalty_period_pause = True
                     self._penalty_ended_period = effective_period
@@ -247,8 +257,8 @@ class MatchProcessor:
                       and effective_period != self._penalty_ended_period):
                     # A Start in a different period is the real restart even
                     # if Period start is missing. Update alone never resumes;
-                    # ordinary stops/starts within the same period must not
-                    # undo an operator's manual pause.
+                    # ordinary stops/starts within the same period use the
+                    # scoreboard clock command instead of a period marker.
                     self.penalty_period_pause = False
                     self._penalty_ended_period = None
         if event_type in ROSTER_EVENT_TYPES:

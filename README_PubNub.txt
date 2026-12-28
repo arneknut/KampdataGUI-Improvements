@@ -35,16 +35,20 @@ does not send scoreboard updates; Kamp 1–6 never update Tilleggstid.
 
 PENALTY CLOCK (UTVISNINGER)
 -------------------------
-Both teams' active timed penalties pause on live Period end or Match end
-and resume on live Match start or Period start for Dagens kamp. If the
-feed omits Period start, a Timer Start in a different period after Period end
-also resumes penalties, even if Timer Update already announced the new
-period. Update alone and ordinary same-period Start/Stop do not affect
-penalty clocks. The Scoreboard
-tab also has Pause utvisninger and Fortsett utvisninger buttons, independent
-of the main game clock. An operator can override the automatic state; the
-next live period transition sets it again. New timed penalties added while
-paused start paused, and editing the time left preserves the pause state.
+Both teams' timed penalties follow the accepted scoreboard clock commands
+from the GUI, Companion/API and live Dagens kamp PubNub Timer events.
+Pause/Stop/Period end/Match end freeze the countdown; Start/Period start/
+Match start continue from the remaining time. Timer Update alone and stale
+or duplicate timer transitions cannot change the clock. Hiding the scoreboard
+does not stop either clock. Explicit clock stop and clear-all also freeze
+penalties. Match penalties do not have a countdown. The app retains the
+initial standalone penalty behavior until the first explicit clock command.
+Pause utvisninger / Fortsett utvisninger control a separate manual hold.
+A manual hold survives a match-clock restart; releasing it while the clock
+is paused still leaves the countdown frozen until the clock starts. New
+timed penalties added while held start paused; editing preserves the hold.
+The clock and penalty fields are sent together in one SPX request, and a
+failed clock command does not alter the accepted pause state.
 
 Live AddedTime adds its raw seconds to all timed penalties active at
 receipt (running or paused), not to untimed Match penalties. Each unique

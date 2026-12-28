@@ -12,7 +12,8 @@
     "CACHES_ENABLED": [],
     "AUTO_FETCH_ENABLED": [],
     "PUBNUB_ENABLED": [
-        0
+        0,
+        1
     ],
     "LOGO_FILE": "./Images/EliteLogoer/EliteserienGreen.png",
     "LOGO_DIR": "D:\\docker\\SPX\\ASSETS\\templates\\NBF",

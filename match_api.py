@@ -52,7 +52,7 @@ async def api_lineups_save(output: str | None = None, players_file: str | None =
 
 @api_route('/api/lineups/{team}/formation')
 async def api_lineups_formation(team: Team, formation: str, players_file: str | None = None):
-    """Choose the formation of a team: `1-1-2-2-2-2-1` or `1-1-2-2-1-3-1`. The players stay in the
+    """Choose one of the formations returned by GET /api/lineups. Players stay in the
     same slot number, so check the positions afterwards."""
     if formation not in FORMATIONS:
         return api_response(invalid(f"Unknown formation. Use one of: {', '.join(FORMATIONS)}."))

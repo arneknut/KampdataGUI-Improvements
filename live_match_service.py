@@ -233,6 +233,7 @@ class LiveMatchSession:
         self.added_time_updated = False
         self.added_time_changes = []
         self.penalty_period_actions = []
+        self.scoreboard_clock_commands = []
         self.status = "Kobler til PubNub …"
         self.error = None
         self._thread = None
@@ -319,6 +320,7 @@ class LiveMatchSession:
         self.added_time_updated = False
         self.added_time_changes = []
         self.penalty_period_actions = []
+        self.scoreboard_clock_commands = []
         if self.cancelled.is_set():
             return baseline, live
         while True:
@@ -337,6 +339,7 @@ class LiveMatchSession:
                 self.added_time_updated |= self.processor.added_time_updated
                 self.added_time_changes.append(self.processor.added_time_change)
                 self.penalty_period_actions.append(self.processor.penalty_period_pause)
+                self.scoreboard_clock_commands.append(self.processor.scoreboard_clock_command)
             elif kind == "status":
                 self.status = payload
                 if any(name in payload for name in ("PNAccessDeniedCategory", "PNBadRequestCategory",

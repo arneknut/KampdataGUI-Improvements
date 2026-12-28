@@ -191,13 +191,17 @@ def exercise_http():
             import urllib.error
             import time
             # Match graphics are all on layer 5, with the same owners as
-            # the switches in the players, standings and statistics tabs.
+            # the switches in the players, statistics, dashboard and scoreboard tabs.
             match_graphics = (
                 ('players', 'players', 'lagoppstillinger', b.show_players),
                 ('referees', 'referees', 'dommere', b.show_referees),
                 ('standings', 'standings', 'serietabell', b.show_standings),
                 ('points-league', 'points_league', 'poengligaen', b.show_points_league),
                 ('penalty-league', 'penalty_league', 'buseligaen', b.show_penalty_league),
+                ('last-matches', 'last_matches', 'siste-kamper',
+                 lambda command, out: b.show_last_matches('Solberg', 'Ready', command, out)),
+                ('status-screen', 'status_screen', 'statusskjerm',
+                 lambda command, out: b.show_status_screen(b.status_screen_fields(), command)),
             )
 
             def match_expected(active=None):
@@ -219,6 +223,7 @@ def exercise_http():
                 assert match_graphics_status() == match_expected(key)
 
             # Failed play/stop must leave the last accepted owner on air.
+            request('/api/spx/penalty-league/show')
             with patch.object(b, '_post_to_spx', side_effect=urllib.error.URLError('offline')):
                 result = request('/api/spx/players/show', 502, ok=False)
                 assert result['penalty_league'] and not result['on_air']
@@ -242,26 +247,44 @@ def exercise_http():
                 assert match_graphics_status() == match_expected()
 
             # Other graphics on layer 5 displace the active tracked graphic.
-            for other in ('lineup-field', 'status-screen', 'last-matches'):
+            for other in ('lineup-field',):
                 request('/api/spx/players/show')
                 request(f'/api/spx/{other}/show')
                 assert match_graphics_status() == match_expected()
                 request(f'/api/spx/{other}/hide')
 
             # Respect the pre-existing timing behaviour without changing it:
-            # players/referees force manual; the other three honor numeric out.
+            # players/referees force manual; status screen is manual,
+            # and standings, leagues and last matches honor numeric out.
             for route in ('players', 'referees'):
                 request(f'/api/spx/{route}/show', out='100')
                 assert shots[-1][4] == 'manual'
                 assert match_graphics_status() == match_expected(route)
             for route, key in (('standings', 'standings'), ('points-league', 'points_league'),
-                               ('penalty-league', 'penalty_league')):
+                               ('penalty-league', 'penalty_league'), ('last-matches', 'last_matches')):
                 request(f'/api/spx/{route}/show', out='100')
                 assert match_graphics_status() == match_expected(key)
                 time.sleep(0.15)
                 assert match_graphics_status() == match_expected()
 
-            # Dagens kamper now takes the same layer as the other five.
+            # Both newly tracked graphics expose the full snapshot on failures too.
+            for route, key in (('last-matches', 'last_matches'), ('status-screen', 'status_screen')):
+                request(f'/api/spx/{route}/show')
+                assert match_graphics_status() == match_expected(key)
+                if key == 'status_screen':
+                    assert shots[-1][4] == 'manual'
+                    assert request('/api/status-screen', method='GET')['on_air']
+                with patch.object(b, '_post_to_spx', side_effect=urllib.error.URLError('offline')):
+                    result = request(f'/api/spx/{route}/hide', 502, ok=False)
+                    assert result['on_air'] and result[key]
+                    assert all(result[k] == v for k,v in match_expected(key).items() if k != 'ok')
+                request('/api/spx/players/show')
+                with patch.object(b, '_post_to_spx', side_effect=urllib.error.URLError('offline')):
+                    result = request(f'/api/spx/{route}/show', 502, ok=False)
+                    assert not result['on_air'] and result['players'] and not result[key]
+                assert match_graphics_status() == match_expected('players')
+
+            # Dagens kamper shares the same layer as the other seven.
             request('/api/spx/players/show')
             result = request('/api/spx/todays-matches')
             assert result['on_air'] and result['todays_matches'] and not result['players']
@@ -312,7 +335,7 @@ def exercise_http():
 
             # A delayed score replay queued while another show is in flight
             # must recheck the owner under the shared layer lock.
-            async def race_with_refresh():
+            async def race_with_refresh(refresh_graphic):
                 import threading
                 started = threading.Event()
                 release = threading.Event()
@@ -325,20 +348,31 @@ def exercise_http():
                     replacement = asyncio.create_task(b.show_players('play'))
                     try:
                         assert await asyncio.to_thread(started.wait, 5)
-                        refresh = asyncio.create_task(b.show_todays_matches(
-                            [('Solberg - Ready', '5 - 1')], quiet=True, refresh_only=True))
+                        refresh = asyncio.create_task(refresh_graphic())
                         await asyncio.sleep(0)
                     finally:
                         release.set()
                     assert (await replacement)['ok']
                     assert (await refresh)['skipped']
                 assert len(shots) == count + 1 and shots[-1][0] == 'lagoppstillinger'
-            asyncio.run(race_with_refresh())
+            async def check_refresh_races():
+                await race_with_refresh(lambda: b.show_todays_matches(
+                    [('Solberg - Ready', '5 - 1')], quiet=True, refresh_only=True))
+                assert (await b.show_status_screen(b.status_screen_fields(), 'play'))['ok']
+                await race_with_refresh(lambda: b.show_status_screen(
+                    b.status_screen_fields(), 'update', quiet=True))
+            asyncio.run(check_refresh_races())
             assert match_graphics_status() == match_expected('players')
             request('/api/spx/todays-matches')
             result = request('/api/spx/todays-matches/hide')
             assert not result['on_air'] and shots[-1][5] == '5'
             assert match_graphics_status() == match_expected()
+
+            for route, key in (('last-matches', 'last_matches'), ('status-screen', 'status_screen')):
+                request(f'/api/spx/{route}/show')
+                assert match_graphics_status() == match_expected(key)
+                request('/api/spx/clear-all-layers')
+                assert match_graphics_status() == match_expected()
 
             # All nine Diverse flags are tracked by the same layer owners
             # used by the GUI. Status reads must never send SPX commands.
@@ -496,11 +530,57 @@ def exercise_http():
             assert request('/api/scoreboard/clock/start')['clock_running'] is True
             assert request('/api/scoreboard/clock/stop')['clock_running'] is False
             assert request('/api/spx/scoreboard/status', method='GET')['clock_running'] is False
+            # Penalty feedback follows the actual shared scoreboard clock.
+            request('/api/scoreboard/clock/start')
+            first_id = request('/api/scoreboard/suspension/home', number='7', type='5')['id']
+            second_id = request('/api/scoreboard/suspension/away', number='9', type='10')['id']
+            assert not request('/api/scoreboard')['suspensions_paused']
+            with patch.object(b, '_post_to_spx', side_effect=urllib.error.URLError('offline')):
+                assert request('/api/scoreboard/clock/pause', 502, ok=False)['clock_running']
+            assert not request('/api/scoreboard')['suspensions_paused']
+            count = len(shots)
+            request('/api/scoreboard/clock/pause')
+            assert len(shots) == count + 1
+            assert shots[-1][2]['f15'] == 'pause'
+            assert shots[-1][2]['f24'].endswith('|paused')
+            assert shots[-1][2]['f25'].endswith('|paused')
+            state = request('/api/scoreboard')
+            assert state['suspensions_paused']
+            assert state['suspensions']['home'][0]['paused']
+            assert state['suspensions']['away'][0]['paused']
+            time.sleep(0.05)
+            assert request('/api/scoreboard')['suspensions'] == state['suspensions']
+            # The GUI and live Timer Start use this same helper.
+            asyncio.run(b.send_scorebug('update', {'f15': 'start'}, quiet=True))
+            assert not request('/api/scoreboard')['suspensions_paused']
+            assert '|paused' not in shots[-1][2]['f24'] + shots[-1][2]['f25']
+            request('/api/scoreboard/suspensions/pause')
+            request('/api/scoreboard/clock/pause')
+            request('/api/scoreboard/clock/start')
+            assert request('/api/scoreboard')['suspensions_paused']
+            request('/api/scoreboard/suspensions/continue')
+            assert not request('/api/scoreboard')['suspensions_paused']
+            request('/api/scoreboard/clock/pause')
+            request('/api/scoreboard/suspensions/continue')
+            assert request('/api/scoreboard')['suspensions_paused']
+            request('/api/scoreboard/suspension/home/clear', id=first_id)
+            request('/api/scoreboard/suspension/away/clear', id=second_id)
+            request('/api/scoreboard/clock/stop')
             assert (data / 'lagoppstillinger.json').is_file()
-            request('/api/spx/status-screen/show', text=' Pause ')
+            result = request('/api/spx/status-screen/show', text=' Pause ')
+            assert result['status_screen'] and result['on_air']
             request('/api/status-screen/text', text=' Full tid ')
-            assert request('/api/status-screen', method='GET')['text'] == 'Full tid'
-            request('/api/spx/status-screen/hide')
+            assert shots[-1][0] == 'statusskjerm' and shots[-1][3] == 'update'
+            assert request('/api/status-screen', method='GET') == {
+                'ok': True, 'text': 'Full tid', 'on_air': True}
+            assert match_graphics_status() == match_expected('status_screen')
+            result = request('/api/spx/status-screen/hide')
+            assert not result['status_screen'] and not result['on_air']
+            assert match_graphics_status() == match_expected()
+            count = len(shots)
+            request('/api/status-screen/text', text=' Pause ')
+            assert len(shots) == count
+            assert not request('/api/status-screen', method='GET')['on_air']
             request('/api/spx/scoreboard-corners/home')
             request('/api/spx/scoreboard-corners/away')
             request('/api/spx/scoreboard-corners/hide')
@@ -508,18 +588,102 @@ def exercise_http():
             request('/api/show/match-info/1')
             request('/api/show/match-info/7', 400, ok=False)
 
+            # Season corner efficiency goes on line one; line two is still
+            # the scoreboard's current match counts. Both incident and manual
+            # playout read the latest team statistics from the configured folder.
+            corner_path = data / 'corner-incidents.json'
+            corner_path.write_text(json.dumps({**doc, 'events': [
+                {'team': 'home', 'team_name': 'Solberg', 'type': 'Hjørneslag'},
+                {'team': 'away', 'team_name': 'Ready', 'type': 'Hjørneslag'},
+            ]}), encoding='utf-8')
+            stats_path = data / 'lagstatistikk.json'
+            stats = [{'orgName': ' sOLBERG  ', 'cornerGoals': 6, 'corners': 69},
+                     {'orgName': 'Ready', 'cornerGoals': '4', 'corners': '89'}]
+
+            def write_stats(rows):
+                stats_path.write_text(json.dumps(rows), encoding='utf-8')
+
+            with patch.dict(b.SB_STATE, {'f0': 'Solberg', 'f1': 'Ready',
+                                         'f21': '3', 'f22': '5', 'f23': '🚩'}):
+                write_stats(stats)
+                for number, team, suffix in (
+                    (1, 'Solberg', ' (Effektivitet: 6 av 69 - 8,7%)'),
+                    (2, 'Ready', ' (Effektivitet: 4 av 89 - 4,5%)'),
+                ):
+                    request('/api/show/incidents', output=str(corner_path), incident=number)
+                    fields = shots[-1][2]
+                    assert fields['f1'] == f'Hjørneslag - {team}{suffix}', fields
+                    assert fields['f2'] == 'Solberg: 3 / Ready: 5', fields
+                    assert fields['f3'] == '🚩', fields
+                    side = 'home' if number == 1 else 'away'
+                    request('/api/spx/scoreboard-corners/' + side)
+                    assert shots[-1][2]['f1'] == f'🚩 Hjørneslag - {team}{suffix}'
+                    assert shots[-1][2]['f2'] == 'Solberg: 3 / Ready: 5'
+
+                # The official event team name still matches an operator alias.
+                request('/api/show/incidents', output=str(corner_path), incident=1, home='SSK')
+                assert shots[-1][2]['f1'] == 'Hjørneslag - SSK (Effektivitet: 6 av 69 - 8,7%)'
+
+                write_stats([{'orgName': 'Solberg', 'corners': 20, 'cornerGoals': 0}])
+                request('/api/show/incidents', output=str(corner_path), incident=1)
+                assert shots[-1][2]['f1'] == 'Hjørneslag - Solberg (Effektivitet: 0 av 20 - 0,0%)'
+
+                for unusable in (
+                    [{'orgName': 'Ready', 'corners': 20, 'cornerGoals': 2}],
+                    [{'orgName': 'Solberg', 'corners': 0, 'cornerGoals': 0}],
+                    [{'orgName': 'Solberg', 'corners': 20}],
+                    [{'orgName': 'Solberg', 'corners': 20, 'cornerGoals': -1}],
+                    [{'orgName': 'Solberg', 'corners': 20, 'cornerGoals': 2.5}],
+                    [stats[0], stats[0]],
+                    {'not': 'a list'},
+                ):
+                    write_stats(unusable)
+                    request('/api/show/incidents', output=str(corner_path), incident=1)
+                    assert shots[-1][2]['f1'] == 'Hjørneslag - Solberg'
+                for invalid_json in (True, False):
+                    if invalid_json:
+                        stats_path.write_text('{bad', encoding='utf-8')
+                    else:
+                        stats_path.unlink()
+                    request('/api/show/incidents', output=str(corner_path), incident=1)
+                    assert shots[-1][2]['f1'] == 'Hjørneslag - Solberg'
+
+                # Non-corner incidents continue to use the existing fields.
+                write_stats(stats)
+                request('/api/show/incidents', incident=1)
+                assert 'Effektivitet' not in shots[-1][2]['f1']
+                stats_path.unlink()
+
             lineups = request('/api/lineups', method='GET')
             assert lineups['home']['logo'] == 'Images/home.png'
             assert lineups['away']['logo'] == 'Images/away.png'
             assert lineups['home']['players'][0]['number'] == 1
             formation = request('/api/lineups/home/formation', formation='1-1-2-2-1-3-1')
             assert formation['home']['formation'] == '1-1-2-2-1-3-1'
+            new_formation = '1-1-2-2-1-2-2'
+            labels = lineups['formations'][new_formation]
+            assert labels[-5:] == ['Def. midtbane', 'Off. midtbane venstre',
+                                   'Off. midtbane høyre', 'Spiss venstre', 'Spiss høyre']
+            new_lineup = request('/api/lineups/home/formation', formation=new_formation)
+            assert new_lineup['home']['formation'] == new_formation
+            assert [p['number'] for p in new_lineup['home']['players']] == [
+                p['number'] for p in formation['home']['players']]
+            assert [p['slot'] for p in new_lineup['home']['players']] == labels
+            picked = request('/api/lineups/home/player', position='Spiss høyre', number='12')
+            assert picked['home']['players'][10]['number'] == 12
+            request('/api/lineups/away/set', formation=new_formation,
+                    players=','.join(str(i) for i in range(1, 12)))
+            assert request('/api/lineups', method='GET')['away']['formation'] == new_formation
             picked = request('/api/lineups/home/player', position=' Libero ', number=' 12 ')
             assert picked['home']['players'][1]['number'] == 12
             request('/api/lineups/away/set', players='1,3,2')
             request('/api/lineups/away/reset')
             request('/api/lineups/save', output=str(data / 'custom-lineups.json'))
-            assert (data / 'custom-lineups.json').is_file()
+            saved = json.loads((data / 'custom-lineups.json').read_text(encoding='utf-8'))
+            for key in ('homeTeam', 'awayTeam'):
+                assert saved[key]['formation'] == new_formation
+                assert len(saved[key]['players']) == 11
+                assert [p['slot'] for p in saved[key]['players']] == labels
             request('/api/lineups', 400, ok=False, players_file=str(data / 'missing.json'))
             request('/api/lineups/home/player', 400, ok=False, position='invalid')
 
@@ -610,6 +774,36 @@ def exercise_http():
             with patch.object(b, '_post_to_spx', slow_post):
                 asyncio.run(simultaneous_toggles())
             assert [shot[3] for shot in shots[-2:]] == ['play', 'stop']
+            # The lock also serializes penalty mutations with in-flight clock updates.
+            async def pause_then_add():
+                import threading
+                started, release = threading.Event(), threading.Event()
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api),
+                                             base_url='http://testserver') as http:
+                    assert (await http.post('/api/scoreboard/clock/start')).status_code == 200
+                    def delayed_post(*args):
+                        if args[4].get('f15') == 'pause':
+                            started.set()
+                            assert release.wait(5)
+                        return post_spx(*args)
+                    with patch.object(b, '_post_to_spx', delayed_post):
+                        pause = asyncio.create_task(http.post('/api/scoreboard/clock/pause'))
+                        try:
+                            assert await asyncio.to_thread(started.wait, 5)
+                            add = asyncio.create_task(http.post(
+                                '/api/scoreboard/suspension/home?number=88&type=5'))
+                            await asyncio.sleep(0)
+                        finally:
+                            release.set()
+                        assert (await pause).status_code == 200
+                        result = (await add).json()
+                        assert result['ok']
+                    state = (await http.get('/api/scoreboard')).json()
+                    assert state['suspensions_paused']
+                    assert state['suspensions']['home'][-1]['paused']
+                    assert state['suspensions']['home'][-1]['seconds_left'] == 300
+                    assert (await http.post('/api/scoreboard/suspension/home/clear')).status_code == 200
+            asyncio.run(pause_then_add())
             # Cover documented 502 as well: network unavailable must not be 500.
             import urllib.error
             with patch.object(b, '_post_to_spx', side_effect=urllib.error.URLError('offline')):

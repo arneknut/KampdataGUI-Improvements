@@ -47,7 +47,7 @@ from scoreboard_service import (
 
 from penalty_service import (
     SB_SUSPENSIONS, SB_SUSPENSION_CLOCK, SB_SUSPENSION_ADDED_EVENTS, SUSP_TYPES, COUNTED_CARDS_FILE,
-    suspension_paused as _suspension_paused, set_suspensions_paused as _set_suspensions_paused,
+    suspension_paused as _suspension_paused, set_suspension_hold as _set_suspension_hold,
     apply_added_time as _apply_suspension_added_time,
     RED_CARD_MINUTES, active_suspensions as _active_suspensions,
     seconds_left as _suspension_seconds_left, suspension_text as _suspension_text,
@@ -169,6 +169,9 @@ STOP_ALL_LAYERS_URL = f"{SPX_BASE_URL}/api/v1/rundown/stopAllLayers"
 ON_AIR: dict[str, tuple[str, float | None]] = {}
 # Serialize scoreboard visibility commands (including clear-all) across UI and API.
 SB_VISIBILITY_LOCK = asyncio.Lock()
+# Serialize clock commands and suspension mutations, so a queued pause cannot
+# overwrite a concurrent penalty add/edit or a later clock start.
+SB_COMMAND_LOCK = asyncio.Lock()
 # Serialize shared layer commands, including automatic score refreshes.
 MATCH_GRAPHICS_LOCK = asyncio.Lock()
 ON_AIR_OWNER: contextvars.ContextVar[str | None] = contextvars.ContextVar('on_air_owner',
@@ -211,7 +214,7 @@ def _stop_all_layers() -> int:
 
 async def clear_all_layers() -> dict:
     """'Fjern alle grafikker': stops all layers on SPX."""
-    async with SB_VISIBILITY_LOCK, MATCH_GRAPHICS_LOCK:
+    async with SB_VISIBILITY_LOCK, MATCH_GRAPHICS_LOCK, SB_COMMAND_LOCK:
         try:
             await asyncio.to_thread(_stop_all_layers)   # urllib blocks, so keep it off the event loop
         except urllib.error.HTTPError as exc:
@@ -1609,6 +1612,52 @@ def player_label(name, number=None) -> str:
     return f"#{number} {name}".strip() if number else name
 
 
+def corner_efficiency_suffix(*team_names: str | None) -> str:
+    """Season corner efficiency for the awarded team, from SAVE_DIR/lagstatistikk.json.
+
+    Prefer the official event team name when known; match orgName without case
+    or whitespace differences. If the statistics are unavailable, ambiguous,
+    invalid or have no corners, keep the original graphic headline.
+    """
+    try:
+        path = resolve_path(Path(api_config()['SAVE_DIR']) / 'lagstatistikk.json')
+        with path.open('r', encoding='utf-8-sig') as f:
+            rows = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return ''
+    if not isinstance(rows, list):
+        return ''
+
+    def name_key(name):
+        return ' '.join(str(name or '').split()).casefold()
+
+    for team_name in team_names:
+        key = name_key(team_name)
+        if not key:
+            continue
+        matches = [row for row in rows if isinstance(row, dict)
+                   and name_key(row.get('orgName')) == key]
+        if not matches:
+            continue
+        if len(matches) != 1:
+            return ''
+        row = matches[0]
+        # Reject missing, fractional, negative and otherwise invalid counts.
+        raw_goals, raw_corners = str(row.get('cornerGoals')), str(row.get('corners'))
+        if not all(re.fullmatch(r'[0-9]+', value.strip())
+                   for value in (raw_goals, raw_corners)):
+            return ''
+        try:
+            goals, corners = int(raw_goals), int(raw_corners)
+        except ValueError:
+            return ''
+        if not 0 <= goals <= corners or corners == 0:
+            return ''
+        percentage = f'{100 * (goals / corners):.1f}'.replace('.', ',')
+        return f' ({goals} mål på {corners} cornere - {percentage}%)'
+    return ''
+
+
 def build_event_fields(item: dict, logo: str, home_name: str | None = None,
                        away_name: str | None = None) -> dict[str, str]:
     """Fields (f0-f4) of the event lower third ("Vis kamphendelse"), by incidentType."""
@@ -1649,8 +1698,7 @@ def build_event_fields(item: dict, logo: str, home_name: str | None = None,
         f3, f4 = CARD_YELLOW, ""
     elif incident_type == "Hjørneslag":
         team_name = team_name_for(item, home_name, away_name)
-        scorer = player_label(item.get("fullName1"), item.get("number1"))
-        f1 = f"Hjørneslag - {team_name}"
+        f1 = f"Hjørneslag - {team_name}" + corner_efficiency_suffix(item.get("team_name"), team_name)
         # The corners held by the scoreboard (f21 = home, f22 = away)
         home_corners = SB_STATE.get("f21", "0")
         away_corners = SB_STATE.get("f22", "0")
@@ -1962,8 +2010,9 @@ async def show_lower_third(header: str = "", info: str = "", logo: str = "",
 def corners_lower_third_lines(team: str, home: str, home_corners, away: str, away_corners,
                               icon: str = '🚩') -> tuple[str, str]:
     """The two lines of the corners lower third, for a corner to `team`:
-    "🚩 Hjørneslag - Solberg" and "Solberg: 3 / Sarpsborg: 5"."""
-    return (f'{icon or "🚩"} Hjørneslag - {team}',
+    "🚩 Hjørneslag - Solberg (Effektivitet: 6 av 69 - 8,7%)" (when stats
+    are available) and "Solberg: 3 / Sarpsborg: 5"."""
+    return (f'{icon or "🚩"} Hjørneslag - {team}' + corner_efficiency_suffix(team),
             f'{home}: {home_corners} / {away}: {away_corners}')
 
 
@@ -2058,6 +2107,8 @@ async def check_spx(timeout: float = 1.5) -> tuple[bool, str | None]:
 def sb_clock_reset() -> None:
     """Compatibility wrapper: reset the shared scorebug clock state."""
     _scoreboard_clock_reset(SB_CLOCK)
+    _set_suspension_hold(SB_SUSPENSION_CLOCK, SB_SUSPENSIONS, 'clock_paused', True)
+    sb_mirror_ui({'susp': '', 'susp_clock': ''})
 
 
 def sb_clock_seconds(text) -> int | None:
@@ -2077,24 +2128,62 @@ def sb_clock_apply(command: str, fields: dict[str, str]) -> None:
 
 async def send_scorebug(command: str, fields: dict[str, str], success_message: str = '',
                         quiet: bool = False) -> dict:
-    """Control the scorebug. command: 'play' (show, with all fields), 'update' (change only
-    the given fields, e.g. {"f2": "3"} or {"f15": "start"}) or 'stop' (hide)."""
+    """Serialize scoreboard updates from the GUI, HTTP API and live feed."""
+    async with SB_COMMAND_LOCK:
+        return await _send_scorebug_locked(command, fields, success_message, quiet)
+
+
+async def _send_scorebug_locked(command: str, fields: dict[str, str], success_message: str = '',
+                                quiet: bool = False, *, suspension_hold: tuple[str, bool] | None = None) -> dict:
+    """Send a clock transition and the matching suspension timers in one SPX request.
+
+    A rejected SPX command must not change the clock or its penalty hold. Callers
+    already hold SB_COMMAND_LOCK when using this internal helper.
+    """
     command = normalize_command(command) if str(command).strip().lower() in ('play', 'stop', 'update') else 'update'
     sb_record(fields)
-    sent = fields
-    if (command == 'play' and not str(fields.get('f15') or '').strip()
-            and SB_CLOCK['state'] in ('start', 'pause')):
-        # Showing again: the scorebug page may be loaded afresh, which would reset its clock.
-        # So the time the clock has now goes with it: a running clock is started from there, a
-        # paused one is paused at that time (in the same message, so it never starts running).
+    sent = dict(fields)
+    clock_cmd = str(fields.get('f15') or '').strip().lower()
+    if command == 'update' and clock_cmd in ('start', 'play', 'pause', 'stop', 'reset'):
+        suspension_hold = ('clock_paused', clock_cmd not in ('start', 'play'))
+
+    staged = None
+    if suspension_hold is not None:
+        # Stage the complete state, leaving the accepted state unchanged until
+        # SPX acknowledges the combined command.
+        now = time.time()
+        clock = dict(SB_SUSPENSION_CLOCK)
+        items = [dict(s) for s in SB_SUSPENSIONS]
+        _set_suspension_hold(clock, items, *suspension_hold, now=now)
+        sent.update(_suspension_fields(items, SB_TEAMS, now=now))
+        staged = (clock, items, now)
+    elif command != 'stop':
+        # Other updates may have queued with old penalty fields; read them
+        # here under the same lock instead of resending stale revisions.
+        if command == 'play' or 'f24' in sent or 'f25' in sent:
+            sent.update(sb_susp_fields())
+
+    if (command == 'play' and not clock_cmd and SB_CLOCK['state'] in ('start', 'pause')):
         elapsed = sb_clock_elapsed()
-        sent = {**fields, 'f4': f'{elapsed // 60:02d}:{elapsed % 60:02d}',
-                'f15': 'start' if SB_CLOCK['state'] == 'start' else 'pause'}
+        sent.update(f4=f'{elapsed // 60:02d}:{elapsed % 60:02d}',
+                    f15='start' if SB_CLOCK['state'] == 'start' else 'pause')
     result = await send_to_spx("kampur", "SSKSTREAM", "SSKBANDY", SCOREBUG_TEMPLATE, sent, success_message, command, "manual",
                                layer=SCOREBUG_LAYER, quiet=quiet)
     if result.get('ok'):
-        # Hiding the scorebug ('stop') does not stop its clock: only a clock command changes it
+        # Hiding ('stop') is not a clock command, and leaves penalties alone.
         sb_clock_apply(command, fields)
+        if staged is not None:
+            clock, items, now = staged
+            if SB_SUSPENSION_CLOCK['paused'] and not clock['paused']:
+                # The countdown and main clock resume when SPX accepts the
+                # message, not while the network request is in flight.
+                delay = max(0, time.time() - now)
+                for item in items:
+                    if item['ends'] is not None:
+                        item['ends'] += delay
+            SB_SUSPENSION_CLOCK.update(clock)
+            SB_SUSPENSIONS[:] = items
+            sb_mirror_ui({'susp': '', 'susp_clock': ''})
     return result
 
 
@@ -2199,48 +2288,53 @@ def parse_susp_time(text) -> int:
 
 
 async def sb_send_suspensions() -> dict:
-    """Send the penalties to the scoreboard and show them on the Scoreboard tab."""
+    """Send a penalty mutation; caller holds SB_COMMAND_LOCK."""
     sb_mirror_ui({'susp': '', 'susp_clock': ''})
-    return await send_scorebug('update', sb_susp_fields(), quiet=True)
+    return await _send_scorebug_locked('update', sb_susp_fields(), quiet=True)
 
 
 async def sb_add_suspension(side: str, number, minutes: int | None, kind: str = '') -> dict:
     """Add a penalty and synchronize the scoreboard."""
-    susp_id = _add_suspension(SB_SUSPENSIONS, side, number, minutes, kind,
-                              paused=SB_SUSPENSION_CLOCK['paused'])
-    return {**await sb_send_suspensions(), 'id': susp_id}
+    async with SB_COMMAND_LOCK:
+        susp_id = _add_suspension(SB_SUSPENSIONS, side, number, minutes, kind,
+                                  paused=SB_SUSPENSION_CLOCK['paused'])
+        result = await sb_send_suspensions()
+        if not result.get('ok'):
+            # A failed add is not an active penalty and can safely be retried.
+            _remove_suspension(SB_SUSPENSIONS, susp_id)
+            sb_mirror_ui({'susp': '', 'susp_clock': ''})
+        return {**result, 'id': susp_id}
 
 
 async def sb_set_suspension_time(susp_id: str, seconds: int) -> dict:
     """Set the time left, preserving its paused/running state. 0 removes it."""
-    if not _set_suspension_seconds(SB_SUSPENSIONS, susp_id, seconds):
-        return invalid('Utvisningen er ikke aktiv lenger.')
-    return await sb_send_suspensions()
+    async with SB_COMMAND_LOCK:
+        if not _set_suspension_seconds(SB_SUSPENSIONS, susp_id, seconds):
+            return invalid('Utvisningen er ikke aktiv lenger.')
+        return await sb_send_suspensions()
 
 
-async def sb_pause_suspensions(paused: bool, *, automatic: bool = False) -> dict:
-    """Pause/continue both teams' timed penalties, including new ones while paused."""
-    SB_SUSPENSION_CLOCK['paused'] = paused
-    changed = _set_suspensions_paused(SB_SUSPENSIONS, paused)
-    if automatic and not changed:
-        # Keep the controls in sync even when there are no timed penalties.
-        sb_mirror_ui({'susp_clock': ''})
-        return {'ok': True}
-    return await sb_send_suspensions()
+async def sb_pause_suspensions(paused: bool) -> dict:
+    """Set the manual hold; a paused match clock still holds the countdowns."""
+    async with SB_COMMAND_LOCK:
+        return await _send_scorebug_locked('update', {}, quiet=True,
+                                           suspension_hold=('manual_paused', paused))
 
 
 async def sb_apply_added_time_to_suspensions(match_id: str, change: tuple) -> None:
     """Extend the same live penalties once per AddedTime event, using raw seconds."""
     event_id, seconds, new_current = change
-    if _apply_suspension_added_time(SB_SUSPENSIONS, SB_SUSPENSION_ADDED_EVENTS,
-                                    (match_id, event_id), seconds, new_current):
-        await sb_send_suspensions()
+    async with SB_COMMAND_LOCK:
+        if _apply_suspension_added_time(SB_SUSPENSIONS, SB_SUSPENSION_ADDED_EVENTS,
+                                        (match_id, event_id), seconds, new_current):
+            await sb_send_suspensions()
 
 
 async def sb_remove_suspension(susp_id: str | None = None, side: str | None = None) -> dict:
     """Remove one penalty (by id), or all of a team (`side`), or all (neither given)."""
-    _remove_suspension(SB_SUSPENSIONS, susp_id, side)
-    return await sb_send_suspensions()
+    async with SB_COMMAND_LOCK:
+        _remove_suspension(SB_SUSPENSIONS, susp_id, side)
+        return await sb_send_suspensions()
 
 
 def sb_all_fields() -> dict[str, str]:
@@ -2352,7 +2446,6 @@ async def count_penalty_card(json_file: str, incident: str, log: ui.log | None,
     if not result.get('ok'):
         # SPX did not take it: forget it, so it is added again the next time it is shown
         _counted_cards.discard(key)
-        SB_SUSPENSIONS[:] = [s for s in SB_SUSPENSIONS if s['id'] != result.get('id')]
     save_counted()
     if log is not None:
         team = 'hjemmelag' if side == 'home' else 'bortelag'
@@ -3302,6 +3395,22 @@ FORMATIONS: dict[str, dict] = {
             'Off. midtbane høyre', 'Spiss',
         ],
     },
+    '1-1-2-2-1-2-2': {
+        'slots': [
+            (0.50, 115),                                   # keeper
+            (0.50, 300),                                   # libero
+            (0.30, 440), (0.70, 440),                       # backs
+            (0.15, 580), (0.85, 580),                       # half backs
+            (0.50, 700),                                   # defensive midfielder
+            (0.15, 860), (0.85, 860),                       # offensive midfielders
+            (0.30, 1050), (0.70, 1050),                     # forwards
+        ],
+        'labels': [
+            'Keeper', 'Libero', 'Back venstre', 'Back høyre', 'Halvback venstre', 'Halvback høyre',
+            'Def. midtbane', 'Off. midtbane venstre', 'Off. midtbane høyre',
+            'Spiss venstre', 'Spiss høyre',
+        ],
+    },
 }
 DEFAULT_FORMATION = '1-1-2-2-2-2-1'
 
@@ -4248,7 +4357,7 @@ def index() -> None:
             snapshot = session.processor.snapshot()
             added_time_updated = session.added_time_updated
             added_time_changes = list(session.added_time_changes)
-            penalty_period_actions = list(session.penalty_period_actions)
+            scoreboard_clock_commands = list(session.scoreboard_clock_commands)
             # The roster file is shared by Spillere/Dommere, Lagoppstillinger and
             # SPX. Only the main match can update it. History is also a valid
             # roster source, even when it contains no goals or other incidents.
@@ -4349,22 +4458,13 @@ def index() -> None:
             # Follow clock and added-time updates only for live main-match messages,
             # not for history replay or any of Kamp 1-6.
             if n == 0:
-                for message, change, period_pause in zip(messages, added_time_changes, penalty_period_actions):
+                for message, change, command in zip(messages, added_time_changes, scoreboard_clock_commands):
                     if live_sessions.get(n) is not session:
                         break
-                    if message.get('MatchEventType') == 'Timer':
-                        kind = message.get('TypeName')
-                        if period_pause is not None:
-                            await sb_pause_suspensions(period_pause, automatic=True)
-                            if live_sessions.get(n) is not session:
-                                break
-                        command = {'Match start': 'start', 'Period start': 'start',
-                                   'Start': 'start', 'Stop': 'pause',
-                                   'Period end': 'pause', 'Match end': 'pause'}.get(kind)
-                        if command:
-                            result = await send_scorebug('update', {'f15': command}, quiet=True)
-                            if result.get('ok'):
-                                sb_mirror_ui({'clock': 'kjører' if command == 'start' else 'pauset'})
+                    if command:
+                        result = await send_scorebug('update', {'f15': command}, quiet=True)
+                        if result.get('ok'):
+                            sb_mirror_ui({'clock': 'kjører' if command == 'start' else 'pauset'})
                     if change is not None and live_sessions.get(n) is session:
                         await sb_apply_added_time_to_suspensions(session.match_id, change)
                 # Coalesce a batch of AddedTime events into one scoreboard

@@ -1,7 +1,7 @@
 # BandyTools API documentation
 
 **Application:** Bandy kampverktøy (KampdataGUI-Improvements)  
-**Revision:** Status screen attendance — 27 December 2026  
+**Revision:** Corner efficiency in incident and manual corner graphics — 28 December 2026  
 **Base URL:** `http://localhost:8080`  
 **Coverage:** 67 registered API paths (including the API index and backwards-compatible aliases).
 
@@ -436,9 +436,10 @@ These calls manage timed dismissals and match penalties, not penalty shootout ki
 
 | Endpoint | Query parameters | Description |
 |---|---|---|
-| `/api/scoreboard/suspension/{team}` | `number` (required), `type` or `minutes` (required alternative), `kind` (optional) | Add a suspension and begin its countdown. |
+| `/api/scoreboard/suspension/{team}` | `number` (required), `type` or `minutes` (required alternative), `kind` (optional) | Add a suspension; its countdown is held when the penalty clock is paused. |
 | `/api/scoreboard/suspension/{team}/set` | `id` and `time` (required) | Set remaining time; zero removes that suspension. |
 | `/api/scoreboard/suspension/{team}/clear` | `id` (optional) | Remove one suspension or clear all for the team if omitted. |
+| `/api/scoreboard/suspensions/{action}` | None | Set/release a manual hold: pause, continue (or resume). |
 
 Use either a preset `type`, or custom `minutes` and optional `kind`:
 
@@ -462,6 +463,8 @@ The add result includes an `id` string. Read the actual suspension ID from the r
   "match": false
 }
 ```
+
+The scoreboard clock Pause and Stop automatically freeze timed suspensions for both teams; Start resumes them from the remaining seconds unless a manual suspension hold is set. Manual `continue` releases only the manual hold, so penalties cannot resume while the match clock holds them. Clear-all also freezes them; hiding the scoreboard alone does not. A rejected clock command leaves the last accepted clock and penalty state unchanged. The main-match live PubNub Timer events use the same mechanism, including ordinary Start/Stop between period boundaries. Historical replay does not issue clock commands. `suspensions_paused` reports the effective hold, and each active suspension's `paused` boolean reports whether its countdown is frozen. The optional sixth wire field `|paused` is supported by the existing updated scorebug template.
 
 Match penalties have `seconds_left: null` and `match: true`. Expired timed penalties are removed when active suspensions are evaluated. Showing a main-match penalty incident via the normal playout workflow can count its suspension automatically; avoid adding the same penalty again by API.
 
@@ -513,13 +516,13 @@ Players must be available in `spillere.json` (from PubNub or the manual/API play
 | `/api/lineups/{team}/set` | `players` and/or `formation` (at least one required), `players_file` | Set an entire lineup and optionally formation. |
 | `/api/lineups/{team}/reset` | `players_file` | Reset the team's players to default selection, keeping formation. |
 
-Supported formations are `1-1-2-2-2-2-1` (default) and `1-1-2-2-1-3-1`. `position` accepts the one-based slot number 1–11 or a position label from the formation, case-insensitively. `number` is a shirt number (omitted/blank clears that slot). The `players` string for the whole team is comma-separated in formation order, with blank entries for empty positions; fewer than eleven are padded with empty slots. Duplicate/unknown shirt numbers are rejected. The default squad uses a supported starter flag if present, otherwise the keeper and first ten numbered players. Check the formation and player roles after updating.
+Supported formations are `1-1-2-2-2-2-1` (default), `1-1-2-2-1-3-1` and `1-1-2-2-1-2-2`. The last has one defensive midfielder, two offensive midfielders and two forwards (Spiss venstre / Spiss høyre). Install the matching updated SPX `NBF/lineup_on_field.html` template. `position` accepts the one-based slot number 1–11 or a position label from the formation, case-insensitively. `number` is a shirt number (omitted/blank clears that slot). The `players` string for the whole team is comma-separated in formation order, with blank entries for empty positions; fewer than eleven are padded with empty slots. Duplicate/unknown shirt numbers are rejected. The default squad uses a supported starter flag if present, otherwise the keeper and first ten numbered players. Check the formation and player roles after updating.
 
 A successful GET `/api/lineups` contains `ok`, `home`, `away`, `squad` and `formations`. Each team snapshot contains `team`, `color`, `formation`, `players` (slot, number, fullName, firstName, lastName, captain), `substitutes`, and `staff`. `squad.home` and `squad.away` provide shirt numbers, names, positions and captain flags; `formations` maps names to position-label lists. Lineup mutations return both team snapshots and a message, rather than the entire squad/formation index.
 
 ```powershell
 curl.exe "http://localhost:8080/api/lineups"
-curl.exe -X POST "http://localhost:8080/api/lineups/home/formation?formation=1-1-2-2-1-3-1"
+curl.exe -X POST "http://localhost:8080/api/lineups/home/formation?formation=1-1-2-2-1-2-2"
 curl.exe -X POST "http://localhost:8080/api/lineups/home/player?position=Keeper&number=1"
 curl.exe -X POST "http://localhost:8080/api/lineups/home/set?players=1,2,3,4,5,6,7,8,9,10,11"
 curl.exe -X POST "http://localhost:8080/api/lineups/save"
@@ -619,6 +622,8 @@ For red feedback use the same expression with `=== false`. Replace `show` with `
 | `logo` | Logo asset path; defaults to LOGO_FILE. |
 | `duration` | Seconds (e.g. 8 or 7.5); converted to SPX milliseconds. Also accepts manual. Defaults to saved DURATION. |
 | `output` | Despite its name, **reads** this existing incident JSON file; defaults to the slot's normal incident file. |
+
+For a corner (Hjørneslag), the first line includes `(Effektivitet: X av Y - ZZ%)` when valid team statistics exist in `SAVE_DIR/lagstatistikk.json`. The awarded team is matched by `orgName`; X is `cornerGoals`, Y is `corners`, and ZZ is 100 × X / Y rounded to one decimal with a decimal comma. The second line still shows the current match corner counts. The same format is used by the manual `/api/spx/scoreboard-corners/{team}` graphic. Missing, ambiguous or invalid statistics, including zero recorded corners, leave the original headline unchanged. Stats are read from disk on each playout.
 
 Both team names, logo, duration and a valid event number must resolve to nonempty values. The incident must be of a type supported by the selected graphic. A normal main-match penalty playout also counts the applicable penalty for the scoreboard; supplying an explicit output override uses the generic incident playout without that main-match suspension side effect.
 

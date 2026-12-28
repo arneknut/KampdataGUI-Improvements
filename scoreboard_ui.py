@@ -241,8 +241,7 @@ def build_scoreboard_ui(ctx: dict) -> None:
             with ui.column().classes('min-w-0 gap-4').style('flex: 2 1 0; max-width: 57rem;'):
                 live_preview()
 
-                # A separate clock control for both teams; the match clock's
-                # ordinary Start/Stop does not change the penalty clock.
+                # Manual hold in addition to the automatic match-clock hold.
                 with ui.row().classes('w-full justify-center items-center gap-2'):
                     susp_clock_status = ui.label().classes('font-bold text-sm')
                     pause_penalties = ui.button('Pause utvisninger', icon='pause',
@@ -253,10 +252,13 @@ def build_scoreboard_ui(ctx: dict) -> None:
                         .props('dense no-caps color=#285f6f')
 
                 def render_susp_clock(_=None) -> None:
-                    paused = SB_SUSPENSION_CLOCK['paused']
-                    susp_clock_status.set_text('Utvisninger: pauset' if paused else 'Utvisninger: kjører')
-                    pause_penalties.set_enabled(not paused)
-                    resume_penalties.set_enabled(paused)
+                    manual = SB_SUSPENSION_CLOCK['manual_paused']
+                    clock = SB_SUSPENSION_CLOCK['clock_paused']
+                    reason = 'kampur + manuell' if clock and manual else 'kampur' if clock else 'manuell'
+                    susp_clock_status.set_text(f'Utvisninger: pauset ({reason})'
+                                               if SB_SUSPENSION_CLOCK['paused'] else 'Utvisninger: kjører')
+                    pause_penalties.set_enabled(not manual)
+                    resume_penalties.set_enabled(manual)
 
                 SB_UI_SETTERS['susp_clock'] = render_susp_clock
                 render_susp_clock()

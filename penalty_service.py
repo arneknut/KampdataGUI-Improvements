@@ -23,7 +23,7 @@ SUSP_TYPES = {
 }
 CARD_COUNTER_KINDS = {'white': 'white', 'blue': 'blue', 'red': 'red'}
 SB_SUSPENSIONS: list[dict] = []
-SB_SUSPENSION_CLOCK = {'paused': False}
+SB_SUSPENSION_CLOCK = {'paused': False, 'manual_paused': False, 'clock_paused': False}
 # Track which existing penalty IDs received each live AddedTime event.
 # Keep the ledger across a PubNub stop/start in the same app process.
 SB_SUSPENSION_ADDED_EVENTS: dict[tuple[str, object], tuple[float, set[str]]] = {}
@@ -106,6 +106,14 @@ def set_suspensions_paused(suspensions: list[dict], paused: bool,
         suspension['rev'] = suspension.get('rev', 0) + 1
         changed = True
     return changed
+
+
+def set_suspension_hold(clock: dict, suspensions: list[dict], reason: str,
+                        held: bool, now: float | None = None) -> bool:
+    """The clock and manual controls hold the same timers independently."""
+    clock[reason] = held
+    clock['paused'] = bool(clock.get('clock_paused') or clock.get('manual_paused'))
+    return set_suspensions_paused(suspensions, clock['paused'], now)
 
 
 def apply_added_time(suspensions: list[dict], receipts: dict,

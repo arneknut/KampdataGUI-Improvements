@@ -159,7 +159,7 @@ async def api_scoreboard_add_time(minutes: str = '', op: Literal['up', 'down'] |
 
 @api_route('/api/scoreboard/suspensions/{action}')
 async def api_scoreboard_suspensions_clock(action: Literal['pause', 'continue', 'resume']):
-    """Pause or continue both teams' active timed penalties, independently of the match clock."""
+    """Set or release the manual penalty hold; a paused match clock still holds the timers."""
     return api_response(await sb_pause_suspensions(action == 'pause'))
 
 
