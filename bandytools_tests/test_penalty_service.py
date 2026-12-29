@@ -139,13 +139,13 @@ class PenaltyServiceTests(unittest.TestCase):
         with patch('penalty_service.time.time', return_value=100):
             sid = asyncio.run(add_then_pause())
         self.assertTrue(clock['paused'])
-        self.assertEqual(send.await_args.args[4], {'f24': f'{sid}|#7|white|300|1|paused', 'f25': ''})
+        self.assertEqual(send.await_args.args[2], {'f24': f'{sid}|#7|white|300|1|paused', 'f25': ''})
         with patch('penalty_service.time.time', return_value=1000):
             asyncio.run(scope['sb_apply_added_time_to_suspensions']('42', ('evt', 120, True)))
-        self.assertEqual(send.await_args.args[4], {'f24': f'{sid}|#7|white|420|2|paused', 'f25': ''})
+        self.assertEqual(send.await_args.args[2], {'f24': f'{sid}|#7|white|420|2|paused', 'f25': ''})
         with patch('penalty_service.time.time', return_value=1100):
             asyncio.run(scope['sb_pause_suspensions'](False))
-        self.assertEqual(send.await_args.args[4], {'f24': f'{sid}|#7|white|420|3', 'f25': ''})
+        self.assertEqual(send.await_args.args[2], {'f24': f'{sid}|#7|white|420|3', 'f25': ''})
         self.assertFalse(clock['paused'])
         self.assertEqual(penalties.seconds_left(self.items[0], now=1110), 410)
         mirror.assert_called_with({'susp': '', 'susp_clock': ''})
@@ -157,7 +157,7 @@ class PenaltyServiceTests(unittest.TestCase):
             with patch('penalty_service.time.time', return_value=now):
                 result = asyncio.run(scope['send_scorebug']('update', {'f15': cmd}, quiet=True))
             self.assertIs(result['ok'], ok)
-            return send.await_args.args[4]
+            return send.await_args.args[2]
 
         command('start', 100)
         home = penalties.add_suspension(self.items, 'home', 7, 5, 'white', now=100)

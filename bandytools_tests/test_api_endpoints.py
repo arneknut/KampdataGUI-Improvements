@@ -105,10 +105,12 @@ def exercise_http():
             import bandy_app as b
 
         shots = []
+        targets = []
         commands = []
 
         def post_spx(itemid, project, rundown, template, fields, command, out, layer):
             shots.append((itemid, template, fields, command, out, layer))
+            targets.append((project, rundown))
             return 200, 'OK'
 
         def run_script(cmd, loop, queue):
@@ -168,11 +170,97 @@ def exercise_http():
              patch.object(b, '_stop_all_layers', lambda: 200), \
              patch.object(b, 'run_script', run_script), \
              patch.object(b.subprocess, 'Popen', FakeProcess):
+            # Shared SPX monitor: first connect, saved selection, reconnect, and
+            # explicit refresh. Simulate the server without opening any real rundown.
+            import asyncio
+            import urllib.error
+
+            async def exercise_rundown_connection():
+                available = ['SSKSTREAM/SSKBANDY', 'Ny sesong/Kamp 1', 'Ny sesong/Kamp 2']
+                assert b.selected_spx_rundown() == ('SSKSTREAM', 'SSKBANDY')
+                health = [True, '1.3.3']
+                loads = []
+
+                def version(_timeout):
+                    return tuple(health)
+
+                def allrundowns(url):
+                    assert url == b.SPX_ALL_RUNDOWNS_URL
+                    return list(available)
+
+                def load(url, project, rundown):
+                    assert url == b.SPX_LOAD_RUNDOWN_URL
+                    loads.append((project, rundown))
+
+                with patch.object(b, '_fetch_spx_version', version), \
+                     patch.object(b, '_spx_fetch_all_rundowns', side_effect=allrundowns) as fetch, \
+                     patch.object(b, '_spx_load_rundown', side_effect=load):
+                    # Actual startup task runs without an open GUI page.
+                    b.start_spx_monitor()
+                    try:
+                        async with asyncio.timeout(5):
+                            while b.SPX_CONNECTION['requested'] is None:
+                                await asyncio.sleep(0.01)
+                        b.start_spx_monitor()  # no duplicate task
+                        task = b.SPX_MONITOR_TASK
+                        assert not task.done()
+                        assert loads == [('SSKSTREAM', 'SSKBANDY')]
+                        assert b.SPX_CONNECTION['options'] == available
+                    finally:
+                        await b.stop_spx_monitor()
+                    assert b.SPX_MONITOR_TASK is None
+
+                    await b.poll_spx_connection()
+                    assert len(loads) == 1 and fetch.call_count == 1
+
+                    result = await b.select_spx_rundown('Ny sesong/Kamp 1')
+                    assert result['ok'], result
+                    assert loads[-1] == ('Ny sesong', 'Kamp 1')
+                    assert b.selected_spx_rundown() == loads[-1]
+                    saved = json.loads(config_path.read_text(encoding='utf-8'))
+                    assert (saved['SPX_PROJECT'], saved['SPX_RUNDOWN']) == loads[-1]
+                    assert saved['MATCH_ID'] == '8426152'
+                    assert not (await b.select_spx_rundown('invalid/path'))['ok']
+                    await b.poll_spx_connection()
+                    assert len(loads) == 2
+
+                    # Offline selection persists; no request until reconnect.
+                    health[:] = [False, None]
+                    await b.poll_spx_connection()
+                    assert not b.SPX_CONNECTION['connected']
+                    assert b.SPX_CONNECTION['requested'] is None
+                    assert (await b.select_spx_rundown('Ny sesong/Kamp 2'))['ok']
+                    assert len(loads) == 2
+                    health[:] = [True, '1.3.3']
+                    await b.poll_spx_connection()
+                    assert loads[-1] == ('Ny sesong', 'Kamp 2') and len(loads) == 3
+                    assert fetch.call_count == 2
+
+                    # Discovery failures do not erase the last list or saved choice.
+                    with patch.object(b, '_spx_fetch_all_rundowns',
+                                      side_effect=urllib.error.URLError('offline')):
+                        await b.poll_spx_connection(refresh=True)
+                    assert b.SPX_CONNECTION['options'] == available
+                    assert b.SPX_CONNECTION['list_error']
+                    assert loads[-1] == ('Ny sesong', 'Kamp 2')
+
+                    with patch.object(b, '_spx_load_rundown',
+                                      side_effect=urllib.error.URLError('offline')):
+                        await b.poll_spx_connection(refresh=True)
+                    assert b.SPX_CONNECTION['load_error']
+                    assert b.SPX_CONNECTION['requested'] is None
+                    assert b.selected_spx_rundown() == ('Ny sesong', 'Kamp 2')
+                    await b.poll_spx_connection(refresh=True)
+                    assert not b.SPX_CONNECTION['load_error']
+                    assert b.SPX_CONNECTION['requested'] == 'Ny sesong/Kamp 2'
+
+            asyncio.run(exercise_rundown_connection())
             paths = set(request('/api', method='GET', ok=None)['endpoints'])
             assert set(request('/api', ok=None)['endpoints']) == paths
             # Exact failing curl plus correct data sent to the actual SPX helper.
             request('/api/spx/todays-matches')
             assert shots[-1][0] == 'dagens-kamper' and shots[-1][5] == '5'
+            assert targets[-1] == ('Ny sesong', 'Kamp 2')
             assert shots[-1][2] == {'f0': 'Dagens kamper', 'f1': 'Solberg - Ready',
                                     'f2': '2 - 1', 'f3': 'Drammen - Mjøndalen', 'f4': '2 - 1'}
             request('/api/spx/todays-matches/hide')
@@ -318,7 +406,7 @@ def exercise_http():
             assert shots[-1][2]['f2'] == '3 - 1' and shots[-1][5] == '5'
             assert match_graphics_status() == match_expected('todays_matches')
             # A lower-third or incident on layer 10 no longer replaces it.
-            assert asyncio.run(b.send_to_spx('test-other-layer-owner', 'SSKSTREAM', 'SSKBANDY',
+            assert asyncio.run(b.send_to_spx('test-other-layer-owner',
                                              '/NBF/lower-third.html', {}, 'test', 'play', 'manual'))['ok']
             assert match_graphics_status() == match_expected('todays_matches')
             # Every other match graphic replaces Dagens kamper and vice versa.
@@ -808,6 +896,7 @@ def exercise_http():
             import urllib.error
             with patch.object(b, '_post_to_spx', side_effect=urllib.error.URLError('offline')):
                 request('/api/spx/todays-matches', 502, ok=False)
+            assert targets and set(targets) == {('Ny sesong', 'Kamp 2')}, set(targets)
             assert exercised == paths | {'/api'}, (paths - exercised, exercised - paths)
             print(f'All {len(exercised)} API route patterns exercised')
 

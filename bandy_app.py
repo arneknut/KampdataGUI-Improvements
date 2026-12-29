@@ -36,7 +36,11 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from nicegui import app, background_tasks, ui
 
-from spx_client import fetch_version as _spx_fetch_version, post_playout as _spx_post_playout
+from spx_client import (
+    fetch_version as _spx_fetch_version, post_playout as _spx_post_playout,
+    fetch_all_rundowns as _spx_fetch_all_rundowns, load_rundown as _spx_load_rundown,
+    valid_rundown_name,
+)
 from scoreboard_controller import apply_changes as _scoreboard_apply_changes
 from scoreboard_service import (
     clock_apply as _scoreboard_clock_apply,
@@ -242,6 +246,8 @@ LAST_MATCHES_LAYER = '5'
 
 SPX_URL = f"{SPX_BASE_URL}/api/v1/directplayout"
 SPX_VERSION_URL = f"{SPX_BASE_URL}/api/v1/version"
+SPX_ALL_RUNDOWNS_URL = f"{SPX_BASE_URL}/api/v1/allrundowns"
+SPX_LOAD_RUNDOWN_URL = f"{SPX_BASE_URL}/api/v1/rundown/load"
 
 # Path to the template relative to SPX's ASSETS/templates folder.
 # Adjust to your template pack, e.g. "/my-pack/lower-thirds.html"
@@ -259,8 +265,8 @@ EVENT_LOWER_THIRD_TEMPLATE = "/NBF/event-lower-third.html"   # "Vis kamphendelse
 # (the "Vis kampinfo" button uses LOWER_THIRD_TEMPLATE, "/NBF/lower-third.html")
 EVENT_ITEM_ID = "event-step"
 INFO_ITEM_ID = "event-info"
-EVENT_PROJECT = "SSKSTREAM"
-EVENT_RUNDOWN = "SSKBANDY"
+DEFAULT_SPX_PROJECT = "SSKSTREAM"
+DEFAULT_SPX_RUNDOWN = "SSKBANDY"
 
 # Card symbols shown in front of the name for "Utvisning"
 CARD_WHITE = "\u2B1C"        # white square  (5 min)
@@ -310,6 +316,8 @@ NUM_MATCHES = 6          # number of "Dagens kamper"
 MATCHES_PER_ROW = 3      # layout: matches per row on the "Dagens kamper" tab
 
 DEFAULT_CONFIG = {
+    'SPX_PROJECT': DEFAULT_SPX_PROJECT,
+    'SPX_RUNDOWN': DEFAULT_SPX_RUNDOWN,
     'TOURNAMENT_ID': '',
     'MATCH_ID': '',
     'SAVE_DIR': str(DEF_SAVE_DIR),
@@ -1654,7 +1662,7 @@ def corner_efficiency_suffix(*team_names: str | None) -> str:
         if not 0 <= goals <= corners or corners == 0:
             return ''
         percentage = f'{100 * (goals / corners):.1f}'.replace('.', ',')
-        return f' ({goals} mål på {corners} cornere - {percentage}%)'
+        return f' (Effektivitet: {goals} av {corners} - {percentage}%)'
     return ''
 
 
@@ -1793,7 +1801,7 @@ async def send_incident(builder: Callable, template: str, item_id: str, json_fil
         out_ms = str(round(float(duration.replace(',', '.')) * 1000))
     except ValueError:
         out_ms = duration      # e.g. 'manual'
-    result = await send_to_spx(item_id, EVENT_PROJECT, EVENT_RUNDOWN, template, fields,
+    result = await send_to_spx(item_id, template, fields,
                                success_message, "play", out_ms)
     if log is not None and not result['ok']:
         log.push(result['message'])
@@ -1847,8 +1855,7 @@ def _post_to_spx(itemid: str, project: str, rundown: str,
         layer=layer, timeout=10,
     )
 
-async def send_to_spx(itemid: str, project: str, rundown: str, 
-                      template: str, fields: dict[str, str], success_message: str,
+async def send_to_spx(itemid: str, template: str, fields: dict[str, str], success_message: str,
                       command: str = "play", out: str = DEFAULT_OUT,
                       layer: str | None = None, quiet: bool = False,
                       *, require_owner: str | None = None) -> dict:
@@ -1858,6 +1865,10 @@ async def send_to_spx(itemid: str, project: str, rundown: str,
         if require_owner is not None and not is_on_air(require_owner):
             return {'ok': True, 'skipped': True, 'message': 'Grafikken er ikke på lufta.'}
         try:
+            # Read the current target after any in-progress rundown selection/load.
+            # The chosen pair is passed together in every directplayout payload.
+            async with SPX_RUNDOWN_LOCK:
+                project, rundown = selected_spx_rundown()
             # urllib blocks, so keep it off the event loop
             await asyncio.to_thread(_post_to_spx, itemid, project, rundown, template, fields, command, out, layer)
         except urllib.error.HTTPError as exc:
@@ -1898,14 +1909,14 @@ async def show_todays_matches(rows: list[tuple[str, str]], command: str = "play"
 
     message = (f'Dagens kamper oppdatert ({len(match_rows)} kamper).' if command == 'update'
                else f'Dagens kamper vist ({len(match_rows)} kamper).')
-    return await send_to_spx("dagens-kamper", "SSKSTREAM", "SSKBANDY", "/NBF/dagens-kamper.html", fields,
+    return await send_to_spx("dagens-kamper", "/NBF/dagens-kamper.html", fields,
                       message, command, out="manual", layer=TODAYS_MATCHES_LAYER, quiet=quiet,
                       require_owner="dagens-kamper" if refresh_only else None)
 
 async def hide_todays_matches() -> dict:
     """'Skjul dagens kamper': stops the Dagens kamper graphic (same template and item as
     show_todays_matches)."""
-    return await send_to_spx("dagens-kamper", "SSKSTREAM", "SSKBANDY", "/NBF/dagens-kamper.html",
+    return await send_to_spx("dagens-kamper", "/NBF/dagens-kamper.html",
                              {"f0": "Dagens kamper"}, 'Dagens kamper skjult.', "stop",
                              layer=TODAYS_MATCHES_LAYER)
 
@@ -1915,7 +1926,7 @@ async def show_players(command: str = "play", out: str = DEFAULT_OUT) -> dict:
     line-up template, which reads spillere.json itself.
     out: 'manual' or milliseconds, e.g. '20000'."""
     command = normalize_command(command)
-    return await send_to_spx("lagoppstillinger", "SSKSTREAM", "SSKBANDY", "/NBF/team-lineup.html",
+    return await send_to_spx("lagoppstillinger", "/NBF/team-lineup.html",
                       {"f0": PLAYERS_JSON_FIELD, "f1": "Lagoppstillinger"}, 
                       'Lagoppstillinger vist.' if command == 'play' else 'Lagoppstillinger skjult.',
                       command, out="manual", layer=PLAYERS_LAYER)
@@ -1929,7 +1940,7 @@ async def show_status_screen(fields: dict[str, str] | None = None, command: str 
     from kamphendelser.json itself."""
     command = normalize_command(command)
     sent = {**(fields or {}), "f11": STATUS_EVENTS_FIELD}
-    return await send_to_spx("statusskjerm", "SSKSTREAM", "SSKBANDY", STATUS_TEMPLATE, sent,
+    return await send_to_spx("statusskjerm", STATUS_TEMPLATE, sent,
                              'Statusskjerm vist.' if command == 'play' else 'Statusskjerm skjult.',
                              command, out="manual", layer=PLAYERS_LAYER, quiet=quiet,
                              require_owner="statusskjerm" if command == "update" else None)
@@ -1941,7 +1952,7 @@ async def show_lineup_field(command: str = "play", out: str = DEFAULT_OUT) -> di
     lagoppstillinger.json (saved with 'Lagre oppstillinger') itself.
     out: 'manual' or milliseconds, e.g. '20000'."""
     command = normalize_command(command)
-    return await send_to_spx("lagoppstilling-bane", "SSKSTREAM", "SSKBANDY", "/NBF/lineup_on_field.html",
+    return await send_to_spx("lagoppstilling-bane", "/NBF/lineup_on_field.html",
                       {"f0": LINEUPS_JSON_FIELD, "f1": "Lagoppstillinger"},
                       'Oppstilling på bane vist.' if command == 'play' else 'Oppstilling på bane skjult.',
                       command, out="manual", layer=PLAYERS_LAYER)
@@ -1952,7 +1963,7 @@ async def show_referees(command: str = "play", out: str = DEFAULT_OUT) -> dict:
     template, which reads spillere.json itself.
     out: 'manual' or milliseconds, e.g. '20000'."""
     command = normalize_command(command)
-    return await send_to_spx("dommere", "SSKSTREAM", "SSKBANDY", "/NBF/referees.html",
+    return await send_to_spx("dommere", "/NBF/referees.html",
                       {"f0": PLAYERS_JSON_FIELD, "f1": "Dommere"},
                       'Dommere vist.' if command == 'play' else 'Dommere skjult.',
                       command, out="manual", layer=PLAYERS_LAYER)
@@ -1964,7 +1975,7 @@ async def show_standings(command: str = "play", out: str = DEFAULT_OUT, logo: st
     out: 'manual' or milliseconds, e.g. '20000'. logo: the logo file from Innstillinger.
     tournament: the tournament name, shown as the header (f1)."""
     command = normalize_command(command)
-    return await send_to_spx("serietabell", "SSKSTREAM", "SSKBANDY", "/NBF/tournament_standings.html",
+    return await send_to_spx("serietabell", "/NBF/tournament_standings.html",
                       {"f0": STANDINGS_JSON_FIELD, "f1": (tournament or "").strip(), "f2": (logo or "").strip()},
                       'Serietabell vist.' if command == 'play' else 'Serietabell skjult.',
                       command, out, layer=STANDINGS_LAYER)
@@ -1975,7 +1986,7 @@ async def show_points_league(command: str = "play", out: str = "manual", logo: s
     league template, which reads Spillerstatistikk.json itself.
     out: 'manual' (the default here) or milliseconds, e.g. '20000'."""
     command = normalize_command(command)
-    return await send_to_spx("poengligaen", "SSKSTREAM", "SSKBANDY", POINTS_LEAGUE_TEMPLATE,
+    return await send_to_spx("poengligaen", POINTS_LEAGUE_TEMPLATE,
                       {"f0": POINTS_LEAGUE_JSON_FIELD, "f1": "Poengligaen",
                        "f2": (logo or "").strip()},
                       'Poengligaen vist.' if command == 'play' else 'Poengligaen skjult.',
@@ -1987,7 +1998,7 @@ async def show_penalty_league(command: str = "play", out: str = "manual", logo: 
     penalty league template, which reads Spillerstatistikk.json itself.
     out: 'manual' (the default here) or milliseconds, e.g. '20000'."""
     command = normalize_command(command)
-    return await send_to_spx("buseligaen", "SSKSTREAM", "SSKBANDY", PENALTY_LEAGUE_TEMPLATE,
+    return await send_to_spx("buseligaen", PENALTY_LEAGUE_TEMPLATE,
                       {"f0": POINTS_LEAGUE_JSON_FIELD, "f1": "Buseligaen",
                        "f2": (logo or "").strip()},
                       'Buseligaen vist.' if command == 'play' else 'Buseligaen skjult.',
@@ -2001,7 +2012,7 @@ async def show_lower_third(header: str = "", info: str = "", logo: str = "",
     All the infographics on the Diverse tab use this same template, layer and rundown item.
     f3 (audio) is sent empty, so a pling sent earlier is not played again."""
     command = normalize_command(command)
-    return await send_to_spx("lower-third", "SSKSTREAM", "SSKBANDY", LOWER_THIRD_TEMPLATE,
+    return await send_to_spx("lower-third", LOWER_THIRD_TEMPLATE,
                              {"f0": (logo or "").strip(), "f1": (header or "").strip(),
                               "f2": (info or "").strip(), "f3": ""},
                              'Info vist.' if command == 'play' else 'Info skjult.',
@@ -2022,7 +2033,7 @@ async def show_weather(location: str = "", command: str = "play", out: str = "ma
     location shown first on the header line (optional). out: 'manual' (the default here)
     or milliseconds, e.g. '20000'."""
     command = normalize_command(command)
-    return await send_to_spx("weather-forecast", "SSKSTREAM", "SSKBANDY", WEATHER_TEMPLATE,
+    return await send_to_spx("weather-forecast", WEATHER_TEMPLATE,
                              {"f0": WEATHER_JSON_FIELD, "f1": (location or "").strip()},
                              'Vær vist.' if command == 'play' else 'Vær skjult.',
                              command, out, layer=WEATHER_LAYER)
@@ -2044,7 +2055,7 @@ async def show_image(image: str = "", x: str = "", y: str = "", width: str = "",
                 float(value)
             except ValueError:
                 return invalid(f'{label} må være et tall.')
-    return await send_to_spx("image-frame", "SSKSTREAM", "SSKBANDY", IMAGE_TEMPLATE,
+    return await send_to_spx("image-frame", IMAGE_TEMPLATE,
                              {"f0": image, "f1": values[0], "f2": values[1],
                               "f3": values[2], "f4": values[3]},
                              'Bilde vist.' if command == 'play' else 'Bilde skjult.',
@@ -2067,7 +2078,7 @@ async def show_logo_frame(logo: str = "", x: str = "", y: str = "", width: str =
                 float(value)
             except ValueError:
                 return invalid(f'{label} må være et tall.')
-    return await send_to_spx("logo-frame", "SSKSTREAM", "SSKBANDY", LOGO_FRAME_TEMPLATE,
+    return await send_to_spx("logo-frame", LOGO_FRAME_TEMPLATE,
                              {"f0": logo, "f1": values[0], "f2": values[1],
                               "f3": values[2], "f4": values[3]},
                              'Logo vist.' if command == 'play' else 'Logo skjult.',
@@ -2087,7 +2098,7 @@ async def show_last_matches(home: str, away: str, command: str = "play",
     home, away = (home or '').strip(), (away or '').strip()
     if command == 'play' and not (home and away):
         return invalid('Fyll inn både Hjemmelag navn og Bortelag navn.')
-    return await send_to_spx("siste-kamper", "SSKSTREAM", "SSKBANDY", LAST_MATCHES_TEMPLATE,
+    return await send_to_spx("siste-kamper", LAST_MATCHES_TEMPLATE,
                              {"f0": LAST_MATCHES_JSON_FIELD, "f1": home, "f2": away},
                              'Lagenes siste kamper vist.' if command == 'play'
                              else 'Lagenes siste kamper skjult.',
@@ -2102,6 +2113,114 @@ async def check_spx(timeout: float = 1.5) -> tuple[bool, str | None]:
     """(connected, SPX version) of the SPX server at SPX_VERSION_URL.
     It only reads the version, so nothing is sent to SPX."""
     return await asyncio.to_thread(_fetch_spx_version, timeout)
+
+
+# There is one SPX connection monitor for the application, not one per browser.
+# This avoids loading the same rundown repeatedly when several GUIs are open.
+SPX_RUNDOWN_LOCK = asyncio.Lock()
+SPX_POLL_LOCK = asyncio.Lock()
+SPX_CONNECTION = {
+    'checked': False, 'connected': False, 'version': None, 'options': [],
+    'list_error': '', 'load_error': '', 'attempted': None, 'requested': None,
+}
+SPX_MONITOR_TASK: asyncio.Task | None = None
+
+
+def selected_spx_rundown(config: dict | None = None) -> tuple[str, str]:
+    """Use saved names, retaining the former fixed defaults for old configs."""
+    config = api_config() if config is None else config
+    project, rundown = config.get('SPX_PROJECT'), config.get('SPX_RUNDOWN')
+    return (project if valid_rundown_name(project) else DEFAULT_SPX_PROJECT,
+            rundown if valid_rundown_name(rundown) else DEFAULT_SPX_RUNDOWN)
+
+
+def selected_spx_path() -> str:
+    return '/'.join(selected_spx_rundown())
+
+
+async def _request_selected_spx_rundown() -> bool:
+    """Send the selected rundown to SPX; caller holds SPX_RUNDOWN_LOCK."""
+    project, rundown = selected_spx_rundown()
+    target = f'{project}/{rundown}'
+    SPX_CONNECTION.update(attempted=target, requested=None, load_error='')
+    try:
+        await asyncio.to_thread(_spx_load_rundown, SPX_LOAD_RUNDOWN_URL, project, rundown)
+    except (OSError, ValueError) as exc:
+        SPX_CONNECTION['load_error'] = f'Kunne ikke laste {target}: {exc}'
+        return False
+    SPX_CONNECTION['requested'] = target
+    return True
+
+
+async def poll_spx_connection(*, refresh: bool = False) -> None:
+    """Check health; discover and load on first connection, reconnect or explicit refresh.
+
+    A failed request is reported, not repeated every five seconds. A reconnect
+    or manual refresh retries. A saved target changed on disk is also loaded.
+    """
+    async with SPX_POLL_LOCK:
+        connected, version = await check_spx()
+        async with SPX_RUNDOWN_LOCK:
+            was_connected = SPX_CONNECTION['connected']
+            SPX_CONNECTION.update(checked=True, connected=connected, version=version)
+            if not connected:
+                SPX_CONNECTION.update(attempted=None, requested=None, load_error='')
+                return
+            if refresh or not was_connected:
+                try:
+                    paths = await asyncio.to_thread(_spx_fetch_all_rundowns, SPX_ALL_RUNDOWNS_URL)
+                except (OSError, ValueError) as exc:
+                    SPX_CONNECTION['list_error'] = f'Kunne ikke hente SPX-rundowns: {exc}'
+                else:
+                    SPX_CONNECTION.update(options=paths, list_error='')
+            if refresh or not was_connected or SPX_CONNECTION['attempted'] != selected_spx_path():
+                await _request_selected_spx_rundown()
+
+
+async def select_spx_rundown(target: str) -> dict:
+    """Immediately persist an actual discovered choice and request it on SPX."""
+    async with SPX_RUNDOWN_LOCK:
+        if target not in SPX_CONNECTION['options']:
+            return invalid('Velg et prosjekt/rundown fra SPX-listen.')
+        if target == selected_spx_path():
+            return {'ok': True, 'message': 'SPX-rundown er allerede valgt.'}
+        project, rundown = target.split('/', 1)
+        error = update_config_file({'SPX_PROJECT': project, 'SPX_RUNDOWN': rundown})
+        if error:
+            return {'ok': False, 'message': f'Kunne ikke lagre SPX-rundown: {error}'}
+        if not SPX_CONNECTION['connected']:
+            return {'ok': True, 'message': 'SPX-rundown lagret; lastes ved tilkobling.'}
+        if await _request_selected_spx_rundown():
+            return {'ok': True, 'message': f'{target} lagret og lastekommando sendt til SPX.'}
+        return {'ok': False, 'message': f'Valget er lagret. {SPX_CONNECTION["load_error"]}'}
+
+
+async def _monitor_spx_connection() -> None:
+    while True:
+        await poll_spx_connection()
+        await asyncio.sleep(5)
+
+
+def start_spx_monitor() -> None:
+    global SPX_MONITOR_TASK
+    if SPX_MONITOR_TASK is None or SPX_MONITOR_TASK.done():
+        SPX_CONNECTION.update(checked=False, connected=False, attempted=None, requested=None)
+        SPX_MONITOR_TASK = asyncio.create_task(_monitor_spx_connection())
+
+
+async def stop_spx_monitor() -> None:
+    global SPX_MONITOR_TASK
+    if SPX_MONITOR_TASK is not None:
+        SPX_MONITOR_TASK.cancel()
+        try:
+            await SPX_MONITOR_TASK
+        except asyncio.CancelledError:
+            pass
+        SPX_MONITOR_TASK = None
+
+
+app.on_startup(start_spx_monitor)
+app.on_shutdown(stop_spx_monitor)
 
 
 def sb_clock_reset() -> None:
@@ -2167,7 +2286,7 @@ async def _send_scorebug_locked(command: str, fields: dict[str, str], success_me
         elapsed = sb_clock_elapsed()
         sent.update(f4=f'{elapsed // 60:02d}:{elapsed % 60:02d}',
                     f15='start' if SB_CLOCK['state'] == 'start' else 'pause')
-    result = await send_to_spx("kampur", "SSKSTREAM", "SSKBANDY", SCOREBUG_TEMPLATE, sent, success_message, command, "manual",
+    result = await send_to_spx("kampur", SCOREBUG_TEMPLATE, sent, success_message, command, "manual",
                                layer=SCOREBUG_LAYER, quiet=quiet)
     if result.get('ok'):
         # Hiding ('stop') is not a clock command, and leaves penalties alone.
@@ -3852,8 +3971,10 @@ def index() -> None:
         with spx_badge:
             ui.tooltip(f'SPX-server: {SPX_VERSION_URL}')
 
-        async def update_spx_status() -> None:
-            connected, version = await check_spx()
+        def update_spx_status() -> None:
+            connected, version = SPX_CONNECTION['connected'], SPX_CONNECTION['version']
+            if not SPX_CONNECTION['checked']:
+                return
             if connected:
                 spx_badge.set_text(f'● SPX {version} tilkoblet' if version else '● SPX tilkoblet')
             else:
@@ -3862,7 +3983,7 @@ def index() -> None:
             # the status dot of the preview frames follows the connection
             ui.run_javascript(f"document.body.classList.toggle('spx-up', {'true' if connected else 'false'})")
 
-        ui.timer(5.0, update_spx_status)
+        ui.timer(1.0, update_spx_status)
         ui.timer(0.2, update_spx_status, once=True)
 
         # Restart the application (asks first: graphics on air are not affected, but the
@@ -5443,6 +5564,68 @@ def index() -> None:
                     with ui.column().classes('flex-1'):
                         ui.label('Generelt').classes('text-h5 w-full')
                         with ui.card().props('flat bordered').classes('w-full shrink-0 gap-2'):
+                            def spx_rundown_options():
+                                selected = selected_spx_path()
+                                return list(dict.fromkeys([selected, *SPX_CONNECTION['options']]))
+
+                            with ui.row().classes('w-full no-wrap items-center gap-2'):
+                                spx_rundown_select = ui.select(
+                                    spx_rundown_options(), value=selected_spx_path(),
+                                    label='SPX prosjekt/rundown', with_input=True,
+                                ).props('outlined').classes('flex-1 min-w-0')
+                                spx_refresh_button = ui.button(icon='refresh').props('flat dense') \
+                                    .tooltip('Oppdater SPX-listen og last valgt rundown')
+                            spx_rundown_status = ui.label('').classes('text-caption')
+
+                            def sync_spx_rundown_widgets():
+                                options, selected = spx_rundown_options(), selected_spx_path()
+                                if spx_rundown_select.options != options or spx_rundown_select.value != selected:
+                                    spx_rundown_select.set_options(options, value=selected)
+                                if SPX_CONNECTION['options']:
+                                    spx_rundown_select.enable()
+                                else:
+                                    spx_rundown_select.disable()
+                                messages = []
+                                if not SPX_CONNECTION['checked']:
+                                    messages.append('Venter på SPX …')
+                                elif not SPX_CONNECTION['connected']:
+                                    messages.append('SPX ikke tilkoblet. Valget beholdes.')
+                                else:
+                                    if SPX_CONNECTION['list_error']:
+                                        messages.append(SPX_CONNECTION['list_error'])
+                                    elif selected not in SPX_CONNECTION['options']:
+                                        messages.append('Valgt rundown finnes ikke i SPX-listen.')
+                                    if SPX_CONNECTION['load_error']:
+                                        messages.append(SPX_CONNECTION['load_error'])
+                                    elif SPX_CONNECTION['requested'] == selected:
+                                        messages.append(f'Lastekommando sendt: {selected}')
+                                    else:
+                                        messages.append('Venter på lastekommando …')
+                                spx_rundown_status.set_text(' · '.join(messages))
+
+                            async def on_spx_rundown_picked():
+                                target = spx_rundown_select.value
+                                if not target or target == selected_spx_path():
+                                    return
+                                result = await select_spx_rundown(target)
+                                ui.notify(result['message'], type='positive' if result['ok'] else 'negative')
+                                sync_spx_rundown_widgets()
+
+                            async def refresh_spx_rundowns():
+                                spx_refresh_button.disable()
+                                try:
+                                    await poll_spx_connection(refresh=True)
+                                    sync_spx_rundown_widgets()
+                                finally:
+                                    spx_refresh_button.enable()
+
+                            # Only user selection triggers a rundown load, not programmatic
+                            # updates of the select options or another browser's selection.
+                            spx_rundown_select.on('update:model-value', on_spx_rundown_picked)
+                            spx_refresh_button.on_click(refresh_spx_rundowns)
+                            sync_spx_rundown_widgets()
+                            ui.timer(1.0, sync_spx_rundown_widgets)
+
                             default_tournament_id = tournament_select('TournamentId')
                             # 'update:model-value' only fires when the user picks, not when the code sets the value
                             default_tournament_id.on('update:model-value', on_default_tournament_picked)

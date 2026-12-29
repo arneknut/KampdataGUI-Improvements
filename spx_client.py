@@ -5,6 +5,7 @@ state, notifications and async scheduling remain in bandy_app.py.
 """
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -51,3 +52,57 @@ def fetch_version(url: str, timeout: float) -> tuple[bool, str | None]:
     except (ValueError, AttributeError):
         return True, None
     return True, (str(version).strip() or None) if version is not None else None
+
+
+def valid_rundown_name(value) -> bool:
+    """A single, nonempty SPX project or rundown name (not a path)."""
+    return (isinstance(value, str) and bool(value.strip()) and value not in ('.', '..')
+            and '/' not in value and '\\' not in value
+            and not any(ord(c) < 32 or ord(c) == 127 for c in value))
+
+
+def fetch_all_rundowns(url: str, timeout: float = 3) -> list[str]:
+    """GET /allrundowns: flatten [{project, rundowns: [...]}] into project/rundown paths.
+
+    SPX 1.3.0 returns names without .json. Reject invalid responses instead of
+    silently replacing the user's saved selection or cached options.
+    """
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        projects = json.load(response)
+    if not isinstance(projects, list):
+        raise ValueError('Ugyldig svar fra SPX allrundowns (forventet en liste).')
+    paths = set()
+    for entry in projects:
+        if not isinstance(entry, dict) or not valid_rundown_name(entry.get('project')):
+            raise ValueError('Ugyldig prosjektnavn i SPX allrundowns.')
+        rundowns = entry.get('rundowns')
+        if not isinstance(rundowns, list):
+            raise ValueError('Ugyldig rundown-liste fra SPX.')
+        for rundown in rundowns:
+            if not valid_rundown_name(rundown):
+                continue
+            paths.add(f"{entry['project']}/{rundown}")
+    return sorted(paths, key=lambda path: (path.casefold(), path))
+
+
+def load_rundown(url: str, project: str, rundown: str, timeout: float = 3) -> None:
+    """Send the controller's GET /rundown/load?file=project/rundown request."""
+    if not valid_rundown_name(project) or not valid_rundown_name(rundown):
+        raise ValueError('Ugyldig SPX prosjekt/rundown.')
+    query = urllib.parse.urlencode({'file': f'{project}/{rundown}'}, safe='/')
+    with urllib.request.urlopen(f'{url}?{query}', timeout=timeout) as response:
+        body = response.read().decode('utf-8', errors='replace')
+    # Older versions may return text; newer ones return a JSON acknowledgement.
+    # An HTTP success means the request was sent, not that a browser loaded it.
+    try:
+        data = json.loads(body)
+    except ValueError:
+        if body.lstrip().lower().startswith(('<!doctype', '<html')):
+            raise ValueError('SPX returnerte HTML i stedet for et API-svar.')
+    else:
+        if isinstance(data, dict):
+            status = str(data.get('status', '')).strip()
+            if (data.get('ok') is False or data.get('error') or
+                    (status.isdigit() and int(status) >= 400) or
+                    status.lower() in ('error', 'failed')):
+                raise ValueError(str(data.get('message') or data.get('error') or status))

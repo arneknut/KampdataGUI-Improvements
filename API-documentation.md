@@ -1,7 +1,7 @@
 # BandyTools API documentation
 
 **Application:** Bandy kampverktøy (KampdataGUI-Improvements)  
-**Revision:** Corner efficiency in incident and manual corner graphics — 28 December 2026  
+**Revision:** Selectable SPX project/rundown — 29 December 2026  
 **Base URL:** `http://localhost:8080`  
 **Coverage:** 67 registered API paths (including the API index and backwards-compatible aliases).
 
@@ -49,6 +49,30 @@ The following environment variables configure the application:
 | `SPX_BASE_URL` | `http://localhost:5656` — base URL of SPX as seen from BandyTools. |
 | `BANDY_PUBNUB_SUBSCRIBE_KEY` | Optional authorized PubNub subscription key override. |
 | `BANDYTOOLS_SCRIPT_TIMEOUT` | `900` seconds — timeout for one-shot script operations. |
+
+### SPX project and rundown
+
+In **Innstillinger → Generelt**, select an available `Project/Rundown` from the
+SPX controller. The list is obtained using SPX's
+`GET /api/v1/allrundowns` (introduced in SPX 1.3; requires an edition that supports it). Each result contains a project
+name and a list of its rundown names. The application immediately saves the
+selection as `SPX_PROJECT` and `SPX_RUNDOWN` in its own config.json. Existing
+configurations default to the previously fixed `SSKSTREAM/SSKBANDY`.
+
+At application startup and when the SPX server becomes reachable again, the
+shared connection monitor refreshes the list and sends
+`GET /api/v1/rundown/load?file=Project/Rundown` with the saved choice
+(the query value is URL-encoded). Changing the selection also sends the
+load request. The refresh button explicitly refreshes the list and resends
+the selected rundown. SPX acknowledges the request; the controller browser must
+be running to receive it. A rejected request or unavailable list is reported
+in the settings; the saved selection is never silently replaced. An offline
+choice from the last retrieved list is saved and loaded when SPX reconnects.
+
+Every direct-playout request, including those from Bitfocus Companion and the
+PubNub pipeline, uses the selected project and rundown in
+`updateRundownItem`. The existing item IDs, templates, layers, and API
+endpoints are unchanged. Ensure the selected rundown contains the expected item IDs.
 
 ## Authentication
 
