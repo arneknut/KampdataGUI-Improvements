@@ -6,11 +6,14 @@ These tests do not replace integration tests with NiceGUI/SPX installed.
 from __future__ import annotations
 
 import ast
+import builtins
 import json
 import os
+import symtable
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'bandy_app.py'
@@ -74,7 +77,11 @@ class SourceChecks(unittest.TestCase):
         ui_text = ui_source.read_text(encoding='utf-8')
         compile(ui_text, str(ui_source), 'exec')
         self.assertIn('def build_lineups_ui(ctx: dict)', ui_text)
-        self.assertIn('lineups_list = build_lineups_ui({', self.text)
+        self.assertIn('_lineups_widgets = build_lineups_ui({', self.text)
+        self.assertIn("lineups_list = _lineups_widgets['lineups_list']", self.text)
+        self.assertIn("lineups_output = _lineups_widgets['lineups_output']", self.text)
+        self.assertIn("'lineups_list': lineups_list", ui_text)
+        self.assertIn("'lineups_output': lineups_output", ui_text)
         self.assertIn("LINEUP_HOOKS['refresh'] = lineups_list.refresh", ui_text)
         self.assertIn("lineup_formation = LINEUPS['formation']", ui_text)
         self.assertIn("players_output = ctx['players_output']", ui_text)
@@ -82,6 +89,41 @@ class SourceChecks(unittest.TestCase):
         self.assertNotIn('with ui.tab_panel(lineups):', self.text)
         players_text = (ROOT / 'players_ui.py').read_text(encoding='utf-8')
         self.assertIn("lineups_state['state'].clear()", players_text)
+
+    def test_save_settings_resolves_every_global_and_captures_lineups_output(self):
+        # Compilation alone does not catch a missing global in a nested callback.
+        module = symtable.symtable(self.text, str(SOURCE), 'exec')
+        index = next(s for s in module.get_children() if s.get_name() == 'index')
+        save = next(s for s in index.get_children() if s.get_name() == 'save_settings')
+        self.assertTrue(index.lookup('lineups_output').is_local())
+        self.assertTrue(save.lookup('lineups_output').is_free())
+        defined = {s.get_name() for s in module.get_symbols()
+                   if s.is_assigned() or s.is_imported() or s.is_namespace()}
+        unresolved = {s.get_name() for s in save.get_symbols()
+                      if s.is_global() and s.is_referenced()
+                      and s.get_name() not in defined and not hasattr(builtins, s.get_name())}
+        self.assertEqual(unresolved, set())
+
+    def test_save_settings_updates_all_output_paths(self):
+        index = self.functions['index']
+        save = next(n for n in ast.walk(index)
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == 'save_settings')
+        loop = next(n for n in ast.walk(save) if isinstance(n, ast.For)
+                    and isinstance(n.target, ast.Tuple)
+                    and [x.id for x in n.target.elts if isinstance(x, ast.Name)] == ['widget', 'filename'])
+        expected = {'players_output': 'spillere.json',
+                    'lineups_output': 'lagoppstillinger.json',
+                    'incidents_output': 'kamphendelser.json',
+                    'standings_output': 'serietabell.json',
+                    'matches_output': 'seriekamper.json',
+                    'player_statistics_output': 'spillerstatistikk.json',
+                    'team_statistics_output': 'lagstatistikk.json'}
+        with tempfile.TemporaryDirectory() as tmp:
+            widgets = {name: SimpleNamespace(value='old') for name in expected}
+            namespace = {'Path': Path, 'save_dir': tmp, **widgets}
+            exec(compile(ast.Module(body=[loop], type_ignores=[]), str(SOURCE), 'exec'), namespace)
+            for name, filename in expected.items():
+                self.assertEqual(widgets[name].value, str(Path(tmp) / filename))
 
     def test_match_dashboard_ui_is_extracted_and_delegated(self):
         ui_source = ROOT / 'match_dashboard_ui.py'

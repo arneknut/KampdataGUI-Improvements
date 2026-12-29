@@ -9,6 +9,7 @@ import asyncio
 import base64
 import contextvars
 import json
+from html import escape as html_escape
 import os
 import re
 import shutil
@@ -39,7 +40,7 @@ from nicegui import app, background_tasks, ui
 from spx_client import (
     fetch_version as _spx_fetch_version, post_playout as _spx_post_playout,
     fetch_all_rundowns as _spx_fetch_all_rundowns, load_rundown as _spx_load_rundown,
-    valid_rundown_name,
+    valid_rundown_name, build_server_url, split_server_url, normalize_server_url, DEFAULT_SERVER_URL,
 )
 from scoreboard_controller import apply_changes as _scoreboard_apply_changes
 from scoreboard_service import (
@@ -130,10 +131,18 @@ CONFIG_PATH = Path(os.environ.get('BANDYTOOLS_CONFIG', '').strip() or BASE_DIR /
 # Serialize read/modify/write operations in this process.
 _CONFIG_LOCK = threading.RLock()
 
-# SPX as the app reaches it (SPX_BASE_URL; in Docker e.g. http://host.docker.internal:5656) and
-# as the browser reaches it (SPX_PUBLIC_URL, for the renderer in the Live Data tab)
-SPX_BASE_URL = (os.environ.get('SPX_BASE_URL', '').strip() or 'http://localhost:5656').rstrip('/')
-SPX_PUBLIC_URL = (os.environ.get('SPX_PUBLIC_URL', '').strip() or 'http://localhost:5656').rstrip('/')
+# Existing environment variables remain defaults/overrides for Docker deployments.
+# The saved config.json server takes precedence over the API URL environment default.
+def _default_spx_url(value: str, fallback: str) -> str:
+    try:
+        return normalize_server_url(value) if value.strip() else fallback
+    except ValueError:
+        print('[SPX] Invalid environment server URL; using the default.', flush=True)
+        return fallback
+
+
+DEFAULT_SPX_BASE_URL = _default_spx_url(os.environ.get('SPX_BASE_URL', ''), DEFAULT_SERVER_URL)
+SPX_PUBLIC_URL_OVERRIDE = _default_spx_url(os.environ.get('SPX_PUBLIC_URL', ''), '')
 
 SCOREBUG_TEMPLATE = "/NBF/scorebug.html"
 SCOREBUG_LAYER = "20"   # its own layer, so it can stay on air while other graphics come and go
@@ -163,8 +172,6 @@ POINTS_LEAGUE_LOGO = "./Images/Elitelogoer/EliteserienGreen.png"
 
 STANDINGS_JSON_FIELD = "./Data/serietabell.json"   # path the template loads, relative to SPX
 STANDINGS_LAYER = '5'
-
-STOP_ALL_LAYERS_URL = f"{SPX_BASE_URL}/api/v1/rundown/stopAllLayers"
 
 # --- What is on air (the "Vis ..." switches) ------------------------------------------
 # What this app has put on each SPX layer, from the commands SPX has accepted (UI and API):
@@ -202,16 +209,17 @@ def is_on_air(owner: str) -> bool:
                for name, expires in ON_AIR.values())
 
 
-def _stop_all_layers() -> int:
+def _stop_all_layers(url: str | None = None) -> int:
     """Blocking request to SPX that stops every layer. The SPX rundown API is GET based;
     if SPX answers 405 (method not allowed) the request is repeated as a POST."""
+    url = url or spx_api_url('rundown/stopAllLayers')
     try:
-        with urllib.request.urlopen(STOP_ALL_LAYERS_URL, timeout=10) as resp:
+        with urllib.request.urlopen(url, timeout=10) as resp:
             return resp.status
     except urllib.error.HTTPError as exc:
         if exc.code != 405:
             raise
-    req = urllib.request.Request(STOP_ALL_LAYERS_URL, data=b'', method='POST')
+    req = urllib.request.Request(url, data=b'', method='POST')
     with urllib.request.urlopen(req, timeout=10) as resp:
         return resp.status
 
@@ -220,12 +228,18 @@ async def clear_all_layers() -> dict:
     """'Fjern alle grafikker': stops all layers on SPX."""
     async with SB_VISIBILITY_LOCK, MATCH_GRAPHICS_LOCK, SB_COMMAND_LOCK:
         try:
-            await asyncio.to_thread(_stop_all_layers)   # urllib blocks, so keep it off the event loop
+            async with SPX_RUNDOWN_LOCK:
+                base_url = spx_base_url()
+                sync_spx_server_state(base_url)
+                url = spx_api_url('rundown/stopAllLayers', base_url)
+            await asyncio.to_thread(_stop_all_layers, url)
         except urllib.error.HTTPError as exc:
             message = f'SPX svarte med feil: HTTP {exc.code}'
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            message = f'Kunne ikke nå SPX på {STOP_ALL_LAYERS_URL}: {exc}'
+            message = f'Kunne ikke nå SPX på {url}: {exc}'
         else:
+            if base_url != spx_base_url():
+                return {'ok': False, 'kind': 'failed', 'message': 'SPX-server ble endret under kommandoen.'}
             ON_AIR.clear()
             sb_clock_reset()
             message = 'Alle lag stoppet i SPX.'
@@ -243,11 +257,6 @@ PLAYERS_LAYER = '5'
 TODAYS_MATCHES_LAYER = PLAYERS_LAYER
 
 LAST_MATCHES_LAYER = '5'
-
-SPX_URL = f"{SPX_BASE_URL}/api/v1/directplayout"
-SPX_VERSION_URL = f"{SPX_BASE_URL}/api/v1/version"
-SPX_ALL_RUNDOWNS_URL = f"{SPX_BASE_URL}/api/v1/allrundowns"
-SPX_LOAD_RUNDOWN_URL = f"{SPX_BASE_URL}/api/v1/rundown/load"
 
 # Path to the template relative to SPX's ASSETS/templates folder.
 # Adjust to your template pack, e.g. "/my-pack/lower-thirds.html"
@@ -309,13 +318,13 @@ DEFAULT_LOGO_DIR = (os.environ.get('BANDYTOOLS_LOGO_DIR', '').strip()
                     or r'D:\docker\SPX\ASSETS\templates\NBF')
 
 LOGO_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'}
-LIVE_RENDERER_URL = f'{SPX_PUBLIC_URL}/renderer'   # shown in the Live Data tab
 LIVE_FRAME_WIDTH, LIVE_FRAME_HEIGHT = 1920, 1080          # size the renderer is laid out at
 LIVE_FRAME_BACKGROUND = '#333333'                         # dark grey behind the renderer
 NUM_MATCHES = 6          # number of "Dagens kamper"
 MATCHES_PER_ROW = 3      # layout: matches per row on the "Dagens kamper" tab
 
 DEFAULT_CONFIG = {
+    'SPX_BASE_URL': DEFAULT_SPX_BASE_URL,
     'SPX_PROJECT': DEFAULT_SPX_PROJECT,
     'SPX_RUNDOWN': DEFAULT_SPX_RUNDOWN,
     'TOURNAMENT_ID': '',
@@ -387,6 +396,24 @@ def load_config(path: Path) -> dict:
 
 def api_config() -> dict:
     return _config_api_config(CONFIG_PATH, DEFAULT_CONFIG, LEGACY_TOURNAMENT_KEYS)
+
+
+def spx_base_url(config: dict | None = None) -> str:
+    """Effective SPX server; the saved URL wins, old configs use the environment default."""
+    values = api_config() if config is None else config
+    try:
+        return normalize_server_url(values.get('SPX_BASE_URL') or DEFAULT_SPX_BASE_URL)
+    except ValueError:
+        return DEFAULT_SPX_BASE_URL
+
+
+def spx_api_url(endpoint: str, base_url: str | None = None) -> str:
+    return f'{base_url or spx_base_url()}/api/v1/{endpoint}'
+
+
+def spx_renderer_url(base_url: str | None = None) -> str:
+    """Separate browser-facing override supports Docker; otherwise follow the selected server."""
+    return f'{SPX_PUBLIC_URL_OVERRIDE or base_url or spx_base_url()}/renderer'
 
 
 def tournament_list(values: dict) -> list[dict[str, str]]:
@@ -1845,10 +1872,10 @@ def normalize_out(out) -> str:
 def _post_to_spx(itemid: str, project: str, rundown: str, 
                  template: str, fields: dict[str, str],
                  command: str = "play", out: str = DEFAULT_OUT,
-                 layer: str | None = None) -> tuple[int, str]:
+                 layer: str | None = None, url: str | None = None) -> tuple[int, str]:
     """Compatibility wrapper around the standalone SPX HTTP client."""
     return _spx_post_playout(
-        SPX_URL, caspar_server=CASPAR_SERVER, caspar_channel=CASPAR_CHANNEL,
+        url or spx_api_url('directplayout'), caspar_server=CASPAR_SERVER, caspar_channel=CASPAR_CHANNEL,
         caspar_layer=CASPAR_LAYER, webplayout_layer=WEBPLAYOUT,
         template=template, fields=fields, command=normalize_command(command),
         out=normalize_out(out), itemid=itemid, project=project, rundown=rundown,
@@ -1861,21 +1888,25 @@ async def send_to_spx(itemid: str, template: str, fields: dict[str, str], succes
                       *, require_owner: str | None = None) -> dict:
     """Post to SPX without blocking, tell the user how it went and return {'ok', 'message'}."""
     async with (MATCH_GRAPHICS_LOCK if (layer or WEBPLAYOUT) == PLAYERS_LAYER else nullcontext()):
-        # A queued refresh must not replace a graphic shown while it was waiting.
-        if require_owner is not None and not is_on_air(require_owner):
-            return {'ok': True, 'skipped': True, 'message': 'Grafikken er ikke på lufta.'}
         try:
-            # Read the current target after any in-progress rundown selection/load.
-            # The chosen pair is passed together in every directplayout payload.
+            # Capture one server and rundown pair after any in-progress selection/load.
             async with SPX_RUNDOWN_LOCK:
-                project, rundown = selected_spx_rundown()
-            # urllib blocks, so keep it off the event loop
-            await asyncio.to_thread(_post_to_spx, itemid, project, rundown, template, fields, command, out, layer)
+                config = api_config()
+                base_url = spx_base_url(config)
+                sync_spx_server_state(base_url)
+                # Do not replay a graphic owned by an old server or replacement graphic.
+                if require_owner is not None and not is_on_air(require_owner):
+                    return {'ok': True, 'skipped': True, 'message': 'Grafikken er ikke på lufta.'}
+                project, rundown = selected_spx_rundown(config)
+                url = spx_api_url('directplayout', base_url)
+            await asyncio.to_thread(_post_to_spx, itemid, project, rundown, template, fields, command, out, layer, url)
         except urllib.error.HTTPError as exc:
             message = f'SPX svarte med feil: HTTP {exc.code}'
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            message = f'Kunne ikke nå SPX på {SPX_URL}: {exc}'
+            message = f'Kunne ikke nå SPX på {url}: {exc}'
         else:
+            if base_url != spx_base_url():
+                return {'ok': False, 'kind': 'failed', 'message': 'SPX-server ble endret under kommandoen.'}
             on_air_record(layer or WEBPLAYOUT, ON_AIR_OWNER.get() or itemid,
                           normalize_command(command), normalize_out(out))
             if not quiet:
@@ -2105,14 +2136,13 @@ async def show_last_matches(home: str, away: str, command: str = "play",
                              command, out, layer=LAST_MATCHES_LAYER)
 
 
-def _fetch_spx_version(timeout: float) -> tuple[bool, str | None]:
+def _fetch_spx_version(timeout: float, base_url: str | None = None) -> tuple[bool, str | None]:
     """Compatibility wrapper around the standalone SPX HTTP client."""
-    return _spx_fetch_version(SPX_VERSION_URL, timeout)
+    return _spx_fetch_version(spx_api_url('version', base_url), timeout)
 
-async def check_spx(timeout: float = 1.5) -> tuple[bool, str | None]:
-    """(connected, SPX version) of the SPX server at SPX_VERSION_URL.
-    It only reads the version, so nothing is sent to SPX."""
-    return await asyncio.to_thread(_fetch_spx_version, timeout)
+async def check_spx(timeout: float = 1.5, base_url: str | None = None) -> tuple[bool, str | None]:
+    """Read the version of the selected SPX server without changing its state."""
+    return await asyncio.to_thread(_fetch_spx_version, timeout, base_url)
 
 
 # There is one SPX connection monitor for the application, not one per browser.
@@ -2120,10 +2150,45 @@ async def check_spx(timeout: float = 1.5) -> tuple[bool, str | None]:
 SPX_RUNDOWN_LOCK = asyncio.Lock()
 SPX_POLL_LOCK = asyncio.Lock()
 SPX_CONNECTION = {
+    'base_url': None,
     'checked': False, 'connected': False, 'version': None, 'options': [],
     'list_error': '', 'load_error': '', 'attempted': None, 'requested': None,
 }
 SPX_MONITOR_TASK: asyncio.Task | None = None
+
+
+def sync_spx_server_state(base_url: str) -> bool:
+    """Forget only connection/list/on-air state from another server, not match data.
+
+    Called with SPX_RUNDOWN_LOCK held, even if config.json was edited externally.
+    No commands are sent to the previous server.
+    """
+    previous = SPX_CONNECTION['base_url']
+    if previous == base_url:
+        return False
+    if previous is not None:
+        ON_AIR.clear()
+    SPX_CONNECTION.update(base_url=base_url, checked=False, connected=False, version=None,
+                          options=[], list_error='', load_error='', attempted=None, requested=None)
+    return True
+
+
+async def save_spx_config(updates: dict) -> tuple[str | None, bool]:
+    """Merge settings and invalidate a changed server atomically with rundown selection."""
+    if 'SPX_BASE_URL' in updates:
+        try:
+            updates = {**updates, 'SPX_BASE_URL': normalize_server_url(updates['SPX_BASE_URL'])}
+        except ValueError as exc:
+            return str(exc), False
+    async with SPX_RUNDOWN_LOCK:
+        old_url = spx_base_url()
+        error = update_config_file(updates)
+        if error:
+            return error, False
+        new_url = spx_base_url()
+        if old_url != new_url:
+            sync_spx_server_state(new_url)
+        return None, old_url != new_url
 
 
 def selected_spx_rundown(config: dict | None = None) -> tuple[str, str]:
@@ -2138,15 +2203,18 @@ def selected_spx_path() -> str:
     return '/'.join(selected_spx_rundown())
 
 
-async def _request_selected_spx_rundown() -> bool:
+async def _request_selected_spx_rundown(base_url: str) -> bool:
     """Send the selected rundown to SPX; caller holds SPX_RUNDOWN_LOCK."""
     project, rundown = selected_spx_rundown()
     target = f'{project}/{rundown}'
     SPX_CONNECTION.update(attempted=target, requested=None, load_error='')
     try:
-        await asyncio.to_thread(_spx_load_rundown, SPX_LOAD_RUNDOWN_URL, project, rundown)
+        await asyncio.to_thread(_spx_load_rundown, spx_api_url('rundown/load', base_url), project, rundown)
     except (OSError, ValueError) as exc:
         SPX_CONNECTION['load_error'] = f'Kunne ikke laste {target}: {exc}'
+        return False
+    if base_url != spx_base_url():
+        sync_spx_server_state(spx_base_url())
         return False
     SPX_CONNECTION['requested'] = target
     return True
@@ -2159,8 +2227,15 @@ async def poll_spx_connection(*, refresh: bool = False) -> None:
     or manual refresh retries. A saved target changed on disk is also loaded.
     """
     async with SPX_POLL_LOCK:
-        connected, version = await check_spx()
         async with SPX_RUNDOWN_LOCK:
+            base_url = spx_base_url()
+            sync_spx_server_state(base_url)
+        connected, version = await check_spx(base_url=base_url)
+        async with SPX_RUNDOWN_LOCK:
+            # Ignore a health result from a server changed while the GET was running.
+            if base_url != spx_base_url():
+                sync_spx_server_state(spx_base_url())
+                return
             was_connected = SPX_CONNECTION['connected']
             SPX_CONNECTION.update(checked=True, connected=connected, version=version)
             if not connected:
@@ -2168,18 +2243,23 @@ async def poll_spx_connection(*, refresh: bool = False) -> None:
                 return
             if refresh or not was_connected:
                 try:
-                    paths = await asyncio.to_thread(_spx_fetch_all_rundowns, SPX_ALL_RUNDOWNS_URL)
+                    paths = await asyncio.to_thread(_spx_fetch_all_rundowns, spx_api_url('allrundowns', base_url))
                 except (OSError, ValueError) as exc:
                     SPX_CONNECTION['list_error'] = f'Kunne ikke hente SPX-rundowns: {exc}'
                 else:
                     SPX_CONNECTION.update(options=paths, list_error='')
+            if base_url != spx_base_url():
+                sync_spx_server_state(spx_base_url())
+                return
             if refresh or not was_connected or SPX_CONNECTION['attempted'] != selected_spx_path():
-                await _request_selected_spx_rundown()
+                await _request_selected_spx_rundown(base_url)
 
 
 async def select_spx_rundown(target: str) -> dict:
     """Immediately persist an actual discovered choice and request it on SPX."""
     async with SPX_RUNDOWN_LOCK:
+        base_url = spx_base_url()
+        sync_spx_server_state(base_url)
         if target not in SPX_CONNECTION['options']:
             return invalid('Velg et prosjekt/rundown fra SPX-listen.')
         if target == selected_spx_path():
@@ -2190,7 +2270,7 @@ async def select_spx_rundown(target: str) -> dict:
             return {'ok': False, 'message': f'Kunne ikke lagre SPX-rundown: {error}'}
         if not SPX_CONNECTION['connected']:
             return {'ok': True, 'message': 'SPX-rundown lagret; lastes ved tilkobling.'}
-        if await _request_selected_spx_rundown():
+        if await _request_selected_spx_rundown(base_url):
             return {'ok': True, 'message': f'{target} lagret og lastekommando sendt til SPX.'}
         return {'ok': False, 'message': f'Valget er lagret. {SPX_CONNECTION["load_error"]}'}
 
@@ -3900,7 +3980,8 @@ def index() -> None:
     # placeholder (it holds the 16:9 space); this script lays the single iframe (laid out
     # at 1920x1080) over whichever placeholder is visible, scaled to its width, and hides it
     # when no tab shows one.
-    ui.add_body_html(f'''<iframe id="live-frame" src="{LIVE_RENDERER_URL}"
+    renderer_state = {'url': spx_renderer_url()}
+    ui.add_body_html(f'''<iframe id="live-frame" src="{html_escape(renderer_state['url'], quote=True)}"
         style="position: fixed; left: 0; top: 0; border: 0; visibility: hidden; z-index: 1000;
                background-color: transparent;
                width: {LIVE_FRAME_WIDTH}px; height: {LIVE_FRAME_HEIGHT}px;
@@ -3969,18 +4050,28 @@ def index() -> None:
         # Connection status of the SPX server, checked every few seconds
         spx_badge = ui.badge('● SPX: sjekker …', color='grey').classes('shrink-0 text-sm px-3 py-1')
         with spx_badge:
-            ui.tooltip(f'SPX-server: {SPX_VERSION_URL}')
+            spx_status_tooltip = ui.tooltip(f'SPX-server: {spx_base_url()}')
 
         def update_spx_status() -> None:
-            connected, version = SPX_CONNECTION['connected'], SPX_CONNECTION['version']
-            if not SPX_CONNECTION['checked']:
-                return
-            if connected:
+            base_url = spx_base_url()
+            renderer_url = spx_renderer_url(base_url)
+            if renderer_url != renderer_state['url']:
+                renderer_state['url'] = renderer_url
+                ui.run_javascript(f"document.getElementById('live-frame').src = {json.dumps(renderer_url)}")
+            spx_status_tooltip.set_text(f'SPX-server: {base_url}')
+            checked = SPX_CONNECTION['checked'] and SPX_CONNECTION['base_url'] == base_url
+            connected = checked and SPX_CONNECTION['connected']
+            version = SPX_CONNECTION['version']
+            if not checked:
+                spx_badge.set_text('● SPX: sjekker …')
+                color = 'grey'
+            elif connected:
                 spx_badge.set_text(f'● SPX {version} tilkoblet' if version else '● SPX tilkoblet')
+                color = 'positive'
             else:
                 spx_badge.set_text('● SPX ikke tilkoblet')
-            spx_badge.props(f'color={"positive" if connected else "negative"}')
-            # the status dot of the preview frames follows the connection
+                color = 'negative'
+            spx_badge.props(f'color={color}')
             ui.run_javascript(f"document.body.classList.toggle('spx-up', {'true' if connected else 'false'})")
 
         ui.timer(1.0, update_spx_status)
@@ -5382,7 +5473,12 @@ def index() -> None:
             # NOTE: no 'max-w-xl' here. That class limits the card to 36rem, which is
             # why three 500px columns could not fit side by side.
             settings_button = ui.button('Lagre innstillinger', icon='save').props('color=#285f6f')
-            def save_settings() -> None:
+            async def save_settings() -> None:
+                    try:
+                        server_url = build_server_url(spx_address.value, spx_port.value)
+                    except ValueError as exc:
+                        ui.notify(str(exc), type='negative')
+                        return
                     # Rows that are completely empty are not saved
                     tournaments = [{'name': (name.value or '').strip(), 'id': (tid.value or '').strip()}
                                    for name, tid in tournament_rows.values()]
@@ -5416,6 +5512,10 @@ def index() -> None:
                         'SEASON_ID': (default_season_id.value or '').strip(),
                         'REGION_ID': (default_region_id.value or '').strip(),
                     }
+                    # Do not let an old browser page overwrite another page's server choice
+                    # when the address and port fields were not edited.
+                    if server_url != spx_server_editor['original']:
+                        new_config['SPX_BASE_URL'] = server_url
                     for n in range(1, NUM_MATCHES + 1):
                         new_config[f'HOME_TEAM{n}'] = default_home[n].value
                         new_config[f'AWAY_TEAM{n}'] = default_away[n].value
@@ -5490,10 +5590,15 @@ def index() -> None:
                     # Merge into config.json, so keys saved elsewhere (the scoreboard's team
                     # names, colours and logos) are kept
                     old_logo_dir = logo_dir()
-                    error = update_config_file(new_config)
+                    error, spx_changed = await save_spx_config(new_config)
                     if error:
                         ui.notify(f'Could not save config: {error}', type='negative')
                         return
+                    set_spx_editor(spx_base_url())
+                    sync_spx_rundown_widgets()
+                    update_spx_status()
+                    if spx_changed:
+                        background_tasks.create(poll_spx_connection())
                     if logo_dir() != old_logo_dir:   # new logo folder: list its files at once
                         refresh_logo_files()
 
@@ -5564,6 +5669,44 @@ def index() -> None:
                     with ui.column().classes('flex-1'):
                         ui.label('Generelt').classes('text-h5 w-full')
                         with ui.card().props('flat bordered').classes('w-full shrink-0 gap-2'):
+                            spx_server_editor = {'original': spx_base_url(config_data)}
+                            address, port = split_server_url(spx_server_editor['original'])
+                            with ui.row().classes('w-full no-wrap items-center gap-2'):
+                                spx_address = text_input('SPX-server (IP / vertsnavn)', address) \
+                                    .classes(replace='flex-1 min-w-0')
+                                spx_port = text_input('SPX-port', port).props('inputmode=numeric') \
+                                    .classes(replace='w-24 shrink-0')
+                            spx_connect_button = ui.button('Lagre SPX og koble til', icon='link') \
+                                .props('outline dense').classes('self-start')
+
+                            def set_spx_editor(url):
+                                spx_server_editor['original'] = url
+                                spx_address.value, spx_port.value = split_server_url(url)
+
+                            async def connect_spx_server():
+                                try:
+                                    url = build_server_url(spx_address.value, spx_port.value)
+                                except ValueError as exc:
+                                    ui.notify(str(exc), type='negative')
+                                    return
+                                spx_connect_button.disable()
+                                try:
+                                    error, changed = await save_spx_config({'SPX_BASE_URL': url})
+                                    if error:
+                                        ui.notify(f'Kunne ikke lagre SPX-server: {error}', type='negative')
+                                        return
+                                    set_spx_editor(spx_base_url())
+                                    sync_spx_rundown_widgets()
+                                    update_spx_status()
+                                    await poll_spx_connection(refresh=not changed)
+                                    sync_spx_rundown_widgets()
+                                    update_spx_status()
+                                    ui.notify('SPX-server lagret.', type='positive')
+                                finally:
+                                    spx_connect_button.enable()
+
+                            spx_connect_button.on_click(connect_spx_server)
+
                             def spx_rundown_options():
                                 selected = selected_spx_path()
                                 return list(dict.fromkeys([selected, *SPX_CONNECTION['options']]))
@@ -5578,6 +5721,16 @@ def index() -> None:
                             spx_rundown_status = ui.label('').classes('text-caption')
 
                             def sync_spx_rundown_widgets():
+                                # Follow a saved server change in another browser unless typing
+                                # an unsaved address or port in this page.
+                                current_url = spx_base_url()
+                                if current_url != spx_server_editor['original']:
+                                    try:
+                                        editor_url = build_server_url(spx_address.value, spx_port.value)
+                                    except ValueError:
+                                        editor_url = None
+                                    if editor_url == spx_server_editor['original']:
+                                        set_spx_editor(current_url)
                                 options, selected = spx_rundown_options(), selected_spx_path()
                                 if spx_rundown_select.options != options or spx_rundown_select.value != selected:
                                     spx_rundown_select.set_options(options, value=selected)

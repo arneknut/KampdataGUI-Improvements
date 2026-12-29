@@ -17,6 +17,34 @@ class FakeResponse:
 
 
 class SpxClientTests(unittest.TestCase):
+    def test_server_fields_and_url_round_trip(self):
+        cases = [
+            ('localhost', '5656', 'http://localhost:5656'),
+            ('192.0.2.22', '5757', 'http://192.0.2.22:5757'),
+            ('host.docker.internal', '5656', 'http://host.docker.internal:5656'),
+            ('https://spx.example/spx', '443', 'https://spx.example:443/spx'),
+            ('::1', '5656', 'http://[::1]:5656'),
+            ('http://192.0.2.22:5757', '5757', 'http://192.0.2.22:5757'),
+        ]
+        for address, port, expected in cases:
+            with self.subTest(address=address, port=port):
+                self.assertEqual(spx_client.build_server_url(address, port), expected)
+                self.assertEqual(spx_client.normalize_server_url(expected), expected)
+        self.assertEqual(spx_client.normalize_server_url('https://spx.example/spx/'),
+                         'https://spx.example:443/spx')
+
+    def test_invalid_server_input_is_rejected(self):
+        for address, port in [
+            ('', '5656'), ('localhost', '0'), ('localhost', '65536'),
+            ('localhost', 'abc'), ('localhost', '1.5'), ('localhost:1234', '5656'),
+            ('192.168.1.999', '5656'), ('ftp://spx.example', '5656'),
+            ('http://user:pass@spx.example', '5656'), ('http://spx.example?q=x', '5656'),
+            ('http://spx.example#bad', '5656'), ('bad host', '5656'),
+        ]:
+            with self.subTest(address=address, port=port):
+                with self.assertRaises(ValueError):
+                    spx_client.build_server_url(address, port)
+
     @patch('spx_client.urllib.request.urlopen', return_value=FakeResponse())
     def test_post_builds_expected_payload(self, urlopen):
         status, body = spx_client.post_playout(

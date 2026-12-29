@@ -1,4 +1,5 @@
 {
+    "SPX_BASE_URL": "http://localhost:5656",
     "SPX_PROJECT": "SSKSTREAM",
     "SPX_RUNDOWN": "Sesongen-26-27",
     "TOURNAMENT_ID": "447578",
@@ -15,7 +16,10 @@
     "AUTO_FETCH_ENABLED": [],
     "PUBNUB_ENABLED": [
         0,
-        1
+        1,
+        2,
+        3,
+        4
     ],
     "LOGO_FILE": "./Images/EliteLogoer/EliteserienGreen.png",
     "LOGO_DIR": "D:\\docker\\SPX\\ASSETS\\templates\\NBF",

@@ -1,7 +1,7 @@
 # BandyTools API documentation
 
 **Application:** Bandy kampverktøy (KampdataGUI-Improvements)  
-**Revision:** Selectable SPX project/rundown — 29 December 2026  
+**Revision:** Configurable SPX server address and port — 29 December 2026  
 **Base URL:** `http://localhost:8080`  
 **Coverage:** 67 registered API paths (including the API index and backwards-compatible aliases).
 
@@ -46,9 +46,28 @@ The following environment variables configure the application:
 | `BANDYTOOLS_API_TOKEN` | Unset by default — enables API token authentication when nonempty. |
 | `BANDYTOOLS_CONFIG` | Override location of the application's configuration file. |
 | `BANDYTOOLS_SAVE_DIR` | Override the default data directory; saved `SAVE_DIR` settings determine API output defaults. |
-| `SPX_BASE_URL` | `http://localhost:5656` — base URL of SPX as seen from BandyTools. |
+| `SPX_BASE_URL` | Default SPX server URL for configurations without a saved server setting; defaults to `http://localhost:5656`. |
+| `SPX_PUBLIC_URL` | Optional explicit browser-facing renderer base URL (e.g. Docker). When unset the preview follows the saved SPX server. |
 | `BANDY_PUBNUB_SUBSCRIBE_KEY` | Optional authorized PubNub subscription key override. |
 | `BANDYTOOLS_SCRIPT_TIMEOUT` | `900` seconds — timeout for one-shot script operations. |
+
+### SPX server
+
+In **Innstillinger → Generelt**, enter the SPX server IP address or hostname and
+port, then click **Lagre SPX og koble til** (or the general **Lagre innstillinger**
+button). The application saves the complete URL as `SPX_BASE_URL` in config.json,
+for example `"SPX_BASE_URL": "http://192.168.1.20:5656"`. The default is
+localhost:5656, or the existing environment default if configured. HTTPS URLs
+and IPv6 addresses are supported. Invalid addresses and ports are rejected.
+
+The new server is used immediately for connection checks, listing and loading
+rundowns, all graphics commands and clearing layers. The live preview also follows
+the new server unless the `SPX_PUBLIC_URL` environment variable explicitly
+overrides its browser-facing address. A server change clears cached rundown
+choices and old on-air feedback, but does not stop graphics on the former
+server or alter the saved match/scoreboard data. The selected project/rundown is
+loaded on the new server when it becomes reachable; if it does not exist there,
+select a new rundown from the list. No BandyTools restart is required.
 
 ### SPX project and rundown
 
@@ -860,7 +879,7 @@ Total: 67 route paths, all with GET and POST.
 | HTTP 401 | Supply the correct X-API-Key or Bearer token. Restart BandyTools after changing the environment variable. |
 | HTTP 400 when starting PubNub | Open the BandyTools GUI; select slot MatchId and output file. If the switch cannot start, inspect its status/log. |
 | Live historical data empty | Verify selected match ID, PubNub history permissions/retention and log counts. The history reader supports both encoded and plain channel keys. |
-| HTTP 502 | Check SPX_BASE_URL, renderer reachability, assets, script output and network. Re-read current state before retrying a mutation. |
+| HTTP 502 | Check the saved SPX server address/port, renderer reachability, assets, script output and network. Re-read current state before retrying a mutation. |
 | Wrong score/players on screen | Verify main match vs slot, saved config, respective JSON paths, roster/fetch mismatch and template data directory. |
 | Legacy incident fetch refused | PubNub may own the output file; stop that slot before using the cache. |
 | 422 for a request | Inspect FastAPI's detail field for invalid query types or path enum values. |

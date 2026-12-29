@@ -101,14 +101,19 @@ def exercise_http():
             (data / filename).write_text(json.dumps(value), encoding='utf-8')
 
         with patch.dict(os.environ, {'BANDYTOOLS_CONFIG': str(config_path),
-                                    'BANDYTOOLS_API_TOKEN': ''}):
+                                    'BANDYTOOLS_API_TOKEN': '',
+                                    'SPX_BASE_URL': 'http://legacy-spx:5656',
+                                    'SPX_PUBLIC_URL': ''}):
             import bandy_app as b
 
         shots = []
         targets = []
+        playout_urls = []
+        stop_urls = []
         commands = []
 
-        def post_spx(itemid, project, rundown, template, fields, command, out, layer):
+        def post_spx(itemid, project, rundown, template, fields, command, out, layer, url):
+            playout_urls.append(url)
             shots.append((itemid, template, fields, command, out, layer))
             targets.append((project, rundown))
             return 200, 'OK'
@@ -167,7 +172,7 @@ def exercise_http():
             return result
 
         with patch.object(b, '_post_to_spx', post_spx), \
-             patch.object(b, '_stop_all_layers', lambda: 200), \
+             patch.object(b, '_stop_all_layers', lambda url: stop_urls.append(url) or 200), \
              patch.object(b, 'run_script', run_script), \
              patch.object(b.subprocess, 'Popen', FakeProcess):
             # Shared SPX monitor: first connect, saved selection, reconnect, and
@@ -181,18 +186,26 @@ def exercise_http():
                 health = [True, '1.3.3']
                 loads = []
 
-                def version(_timeout):
+                version_urls, listing_urls, load_urls = [], [], []
+                assert b.spx_base_url() == 'http://legacy-spx:5656'
+                assert b.spx_renderer_url() == 'http://legacy-spx:5656/renderer'
+
+                def version(url, _timeout):
+                    version_urls.append(url)
+                    assert url == b.spx_api_url('version')
                     return tuple(health)
 
                 def allrundowns(url):
-                    assert url == b.SPX_ALL_RUNDOWNS_URL
+                    listing_urls.append(url)
+                    assert url == b.spx_api_url('allrundowns')
                     return list(available)
 
                 def load(url, project, rundown):
-                    assert url == b.SPX_LOAD_RUNDOWN_URL
+                    load_urls.append(url)
+                    assert url == b.spx_api_url('rundown/load')
                     loads.append((project, rundown))
 
-                with patch.object(b, '_fetch_spx_version', version), \
+                with patch.object(b, '_spx_fetch_version', version), \
                      patch.object(b, '_spx_fetch_all_rundowns', side_effect=allrundowns) as fetch, \
                      patch.object(b, '_spx_load_rundown', side_effect=load):
                     # Actual startup task runs without an open GUI page.
@@ -253,6 +266,42 @@ def exercise_http():
                     await b.poll_spx_connection(refresh=True)
                     assert not b.SPX_CONNECTION['load_error']
                     assert b.SPX_CONNECTION['requested'] == 'Ny sesong/Kamp 2'
+
+                    # Switch from one healthy server to another: discard old list
+                    # and old on-air feedback, retain saved match and rundown.
+                    new_base = 'http://192.0.2.22:5757'
+                    before = len(loads)
+                    b.ON_AIR['4'] = ('old-server-graphic', None)
+                    b.SB_STATE['f2'] = '7'
+                    old_score = b.SB_STATE['f2']
+                    result, changed = await b.save_spx_config({'SPX_BASE_URL': new_base})
+                    assert result is None and changed
+                    assert b.spx_base_url() == new_base
+                    assert b.spx_renderer_url() == new_base + '/renderer'
+                    with patch.object(b, 'SPX_PUBLIC_URL_OVERRIDE', 'https://preview.example:443'):
+                        assert b.spx_renderer_url() == 'https://preview.example:443/renderer'
+                    assert b.SPX_CONNECTION['options'] == []
+                    assert not b.SPX_CONNECTION['checked'] and not b.SPX_CONNECTION['connected']
+                    assert not b.is_on_air('old-server-graphic')
+                    assert b.SB_STATE['f2'] == old_score
+                    saved = json.loads(config_path.read_text(encoding='utf-8'))
+                    assert saved['SPX_BASE_URL'] == new_base
+                    assert saved['MATCH_ID'] == '8426152'
+                    assert b.selected_spx_rundown(saved) == ('Ny sesong', 'Kamp 2')
+                    error, changed = await b.save_spx_config({'SPX_BASE_URL': 'http://bad:99999'})
+                    assert error and not changed and b.spx_base_url() == new_base
+
+                    available[:] = ['Ny sesong/Kamp 2', 'New server/New rundown']
+                    await b.poll_spx_connection()
+                    assert b.SPX_CONNECTION['options'] == available
+                    assert len(loads) == before + 1
+                    assert loads[-1] == ('Ny sesong', 'Kamp 2')
+                    assert version_urls[-1] == new_base + '/api/v1/version'
+                    assert listing_urls[-1] == new_base + '/api/v1/allrundowns'
+                    assert load_urls[-1] == new_base + '/api/v1/rundown/load'
+                    await b.poll_spx_connection()
+                    assert len(loads) == before + 1
+                    b.SB_STATE['f2'] = '0'
 
             asyncio.run(exercise_rundown_connection())
             paths = set(request('/api', method='GET', ok=None)['endpoints'])
@@ -897,6 +946,8 @@ def exercise_http():
             with patch.object(b, '_post_to_spx', side_effect=urllib.error.URLError('offline')):
                 request('/api/spx/todays-matches', 502, ok=False)
             assert targets and set(targets) == {('Ny sesong', 'Kamp 2')}, set(targets)
+            assert playout_urls and set(playout_urls) == {'http://192.0.2.22:5757/api/v1/directplayout'}
+            assert stop_urls and set(stop_urls) == {'http://192.0.2.22:5757/api/v1/rundown/stopAllLayers'}
             assert exercised == paths | {'/api'}, (paths - exercised, exercised - paths)
             print(f'All {len(exercised)} API route patterns exercised')
 
